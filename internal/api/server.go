@@ -1,0 +1,530 @@
+package api
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+
+	"gta6-save-cli/internal/catalog"
+	"gta6-save-cli/internal/gta6"
+	"gta6-save-cli/internal/joaat"
+	"gta6-save-cli/internal/jsav"
+)
+
+// Config configures the local gta6lab REST API server.
+type Config struct {
+	CacheDir    string
+	DefaultSave jsav.Target
+	Sources     []catalog.SourceDef
+	HTTPClient  *http.Client
+}
+
+// Server serves the unified 7-source GTA VI catalog + save inspection/edit JSON API.
+type Server struct {
+	cfg Config
+	mu  sync.RWMutex
+	cat *catalog.Catalog
+}
+
+// NewServer initializes a Server and loads any already-cached catalog data from cfg.CacheDir.
+func NewServer(cfg Config) (*Server, error) {
+	if cfg.CacheDir == "" {
+		cfg.CacheDir = catalog.DefaultCacheDir()
+	}
+	if len(cfg.Sources) == 0 {
+		cfg.Sources = catalog.DefaultSources()
+	}
+	cat, err := catalog.Load(cfg.CacheDir)
+	if err != nil {
+		return nil, err
+	}
+	return &Server{cfg: cfg, cat: cat}, nil
+}
+
+// ValidateListenAddr ensures the API binds only to localhost unless allowLAN is explicitly true.
+func ValidateListenAddr(addr string, allowLAN bool) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("invalid listen address %q: %w", addr, err)
+	}
+	if allowLAN {
+		return nil
+	}
+	low := strings.ToLower(strings.TrimSpace(host))
+	if low == "localhost" || low == "127.0.0.1" || low == "::1" {
+		return nil
+	}
+	ip := net.ParseIP(low)
+	if ip != nil && ip.IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("refusing to bind API to non-loopback address %q (use 127.0.0.1:7286 or pass --allow-lan)", addr)
+}
+
+// Handler returns the http.Handler implementing all /api/v1/* endpoints.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", s.handleRoot)
+	mux.HandleFunc("/api/v1/health", s.handleHealth)
+	mux.HandleFunc("/api/v1/sources", s.handleSources)
+	mux.HandleFunc("/api/v1/sync", s.handleSync)
+	mux.HandleFunc("/api/v1/hash/", s.handleHashLookup)
+	mux.HandleFunc("/api/v1/joaat", s.handleJOAAT)
+	mux.HandleFunc("/api/v1/search", s.handleSearch)
+	mux.HandleFunc("/api/v1/sections", s.handleSections)
+	mux.HandleFunc("/api/v1/vehicles", s.handleVehicles)
+	mux.HandleFunc("/api/v1/weapons", s.handleWeapons)
+	mux.HandleFunc("/api/v1/cheats", s.handleCheats)
+	mux.HandleFunc("/api/v1/outfits", s.handleOutfits)
+	mux.HandleFunc("/api/v1/places", s.handlePlaces)
+	mux.HandleFunc("/api/v1/explorer", s.handleExplorer)
+	mux.HandleFunc("/api/v1/save/inspect", s.handleSaveInspect)
+	mux.HandleFunc("/api/v1/save/doctor", s.handleSaveDoctor)
+	mux.HandleFunc("/api/v1/save/blocks", s.handleSaveBlocks)
+	mux.HandleFunc("/api/v1/save/garage", s.handleSaveGarage)
+	mux.HandleFunc("/api/v1/save/recipe", s.handleSaveRecipe)
+	return withCORS(mux)
+}
+
+func withCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func parseLimit(r *http.Request, def int) int {
+	s := r.URL.Query().Get("limit")
+	if s == "" {
+		return def
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n <= 0 {
+		return def
+	}
+	if n > 2000 {
+		return 2000
+	}
+	return n
+}
+
+func (s *Server) getCat() *catalog.Catalog {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cat
+}
+
+func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		writeErr(w, http.StatusNotFound, "unknown endpoint")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"name": "gta6lab unified GTA VI catalog & save API",
+		"endpoints": []string{
+			"GET  /api/v1/health",
+			"GET  /api/v1/sources",
+			"POST /api/v1/sync",
+			"GET  /api/v1/hash/{hex-or-dec}",
+			"GET  /api/v1/joaat?name=<string>",
+			"GET  /api/v1/search?q=<text>&category=<all|vehicles|weapons|cheats|items|sections|stats|outfits|places|explorer>&limit=50",
+			"GET  /api/v1/sections",
+			"GET  /api/v1/vehicles?q=&class=&limit=100",
+			"GET  /api/v1/weapons?q=&limit=100",
+			"GET  /api/v1/cheats?q=",
+			"GET  /api/v1/outfits?q=&limit=100",
+			"GET  /api/v1/places?q=&limit=100",
+			"GET  /api/v1/explorer?category=&q=&limit=100",
+			"GET  /api/v1/save/inspect?full=1[&file=...&zip_entry=...]",
+			"GET  /api/v1/save/doctor[?file=...&zip_entry=...]",
+			"GET  /api/v1/save/blocks?find=[&file=...&zip_entry=...]",
+			"GET  /api/v1/save/garage[?file=...&zip_entry=...]",
+			"POST /api/v1/save/recipe",
+		},
+	})
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	cat := s.getCat()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"default_save": s.cfg.DefaultSave.Display(),
+		"catalog":      cat.Stats(),
+	})
+}
+
+func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
+	cat := s.getCat()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sources":  s.cfg.Sources,
+		"manifest": cat.Manifest,
+	})
+}
+
+func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var selected []string
+	if q := r.URL.Query().Get("sources"); q != "" {
+		selected = strings.Split(q, ",")
+	} else if r.Body != nil {
+		var body struct {
+			Sources []string `json:"sources"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		selected = body.Sources
+	}
+	man, err := catalog.Sync(s.cfg.CacheDir, s.cfg.Sources, selected, s.cfg.HTTPClient)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	newCat, err := catalog.Load(s.cfg.CacheDir)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.mu.Lock()
+	s.cat = newCat
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"manifest": man,
+		"stats":    newCat.Stats(),
+	})
+}
+
+func (s *Server) handleHashLookup(w http.ResponseWriter, r *http.Request) {
+	raw := strings.TrimPrefix(r.URL.Path, "/api/v1/hash/")
+	h, err := joaat.ParseHash(raw)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cat := s.getCat()
+	matches := cat.LookupHash(h)
+	resp := map[string]any{
+		"hash":     joaat.FormatHex(h),
+		"json_key": "$" + joaat.FormatHex(h),
+		"u32":      h,
+		"i32":      int32(h),
+		"matches":  matches,
+	}
+	if v, ok := cat.VehicleName(h); ok {
+		resp["vehicle"] = v
+	} else if vn, ok := gta6.KnownVehicleNames[h]; ok {
+		resp["vehicle"] = catalog.VehicleSpec{Hash: joaat.FormatHex(h), Name: vn, Source: "builtin"}
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleJOAAT(w http.ResponseWriter, r *http.Request) {
+	name := r.URL.Query().Get("name")
+	if name == "" {
+		writeErr(w, http.StatusBadRequest, "query parameter ?name=... is required")
+		return
+	}
+	h := joaat.Hash(name)
+	cat := s.getCat()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"input":    name,
+		"hash":     joaat.FormatHex(h),
+		"json_key": "$" + joaat.FormatHex(h),
+		"u32":      h,
+		"i32":      int32(h),
+		"matches":  cat.LookupHash(h),
+	})
+}
+
+func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query().Get("q")
+	category := r.URL.Query().Get("category")
+	limit := parseLimit(r, 50)
+	res := s.getCat().Search(category, q, limit)
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleSections(w http.ResponseWriter, r *http.Request) {
+	cat := s.getCat()
+	list := make([]catalog.HashEntry, 0, len(cat.Sections))
+	for _, e := range cat.Sections {
+		list = append(list, e)
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Hash < list[j].Hash })
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(list), "sections": list})
+}
+
+func (s *Server) handleVehicles(w http.ResponseWriter, r *http.Request) {
+	cat := s.getCat()
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	cls := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("class")))
+	limit := parseLimit(r, 100)
+	var out []catalog.VehicleSpec
+	for _, v := range cat.Vehicles {
+		if cls != "" && !strings.Contains(strings.ToLower(v.Class), cls) {
+			continue
+		}
+		if q != "" && !strings.Contains(strings.ToLower(v.Name), q) && !strings.Contains(strings.ToLower(v.Model), q) && !strings.Contains(strings.ToLower(v.Hash), q) {
+			continue
+		}
+		out = append(out, v)
+		if len(out) >= limit {
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(out), "total": len(cat.Vehicles), "vehicles": out})
+}
+
+func (s *Server) handleWeapons(w http.ResponseWriter, r *http.Request) {
+	cat := s.getCat()
+	res := cat.Search("weapons", r.URL.Query().Get("q"), parseLimit(r, 100))
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(res.Weapons), "total": len(cat.Weapons), "weapons": res.Weapons})
+}
+
+func (s *Server) handleCheats(w http.ResponseWriter, r *http.Request) {
+	cat := s.getCat()
+	res := cat.Search("cheats", r.URL.Query().Get("q"), parseLimit(r, 100))
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(res.Cheats), "total": len(cat.Cheats), "cheats": res.Cheats})
+}
+
+func (s *Server) handleOutfits(w http.ResponseWriter, r *http.Request) {
+	cat := s.getCat()
+	res := cat.Search("outfits", r.URL.Query().Get("q"), parseLimit(r, 100))
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(res.Outfits), "total": len(cat.Outfits), "outfits": res.Outfits})
+}
+
+func (s *Server) handlePlaces(w http.ResponseWriter, r *http.Request) {
+	cat := s.getCat()
+	res := cat.Search("places", r.URL.Query().Get("q"), parseLimit(r, 100))
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(res.Places), "total": len(cat.Places), "places": res.Places})
+}
+
+func (s *Server) handleExplorer(w http.ResponseWriter, r *http.Request) {
+	cat := s.getCat()
+	catFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("category")))
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	limit := parseLimit(r, 100)
+	var out []catalog.ExplorerEntry
+	for _, ex := range cat.Explorer {
+		if catFilter != "" && ex.Category != catFilter {
+			continue
+		}
+		if q != "" && !strings.Contains(strings.ToLower(ex.Name), q) && !strings.Contains(strings.ToLower(ex.Slug), q) {
+			continue
+		}
+		out = append(out, ex)
+		if len(out) >= limit {
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(out), "total": len(cat.Explorer), "items": out})
+}
+
+func (s *Server) resolveTarget(r *http.Request) (jsav.Target, error) {
+	f := r.URL.Query().Get("file")
+	ze := r.URL.Query().Get("zip_entry")
+	if f != "" {
+		return jsav.Target{File: f, ZipEntry: ze}, nil
+	}
+	if s.cfg.DefaultSave.File != "" {
+		return s.cfg.DefaultSave, nil
+	}
+	return jsav.Target{}, fmt.Errorf("no save loaded (start server with --save <path> or pass ?file=<path>)")
+}
+
+func (s *Server) handleSaveInspect(w http.ResponseWriter, r *http.Request) {
+	t, err := s.resolveTarget(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	raw, err := jsav.ReadTarget(t)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	full := r.URL.Query().Get("full") == "1" || r.URL.Query().Get("full") == "true"
+	rep, err := gta6.Inspect(raw, t.Display(), full)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// Enrich vehicle names from synced 7-source catalog!
+	cat := s.getCat()
+	for i := range rep.Inventory.Vehicles {
+		if h, err := joaat.ParseHash(rep.Inventory.Vehicles[i].ModelHash); err == nil {
+			if spec, ok := cat.VehicleName(h); ok && strings.HasPrefix(rep.Inventory.Vehicles[i].Name, "0x") {
+				rep.Inventory.Vehicles[i].Name = spec.Name
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) handleSaveDoctor(w http.ResponseWriter, r *http.Request) {
+	t, err := s.resolveTarget(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	raw, err := jsav.ReadTarget(t)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	rep, err := gta6.RunDoctor(raw)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) handleSaveBlocks(w http.ResponseWriter, r *http.Request) {
+	t, err := s.resolveTarget(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	raw, err := jsav.ReadTarget(t)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	rep, err := jsav.InspectBytes(raw, t.Display(), r.URL.Query().Get("find"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	type enrichedBlock struct {
+		jsav.BlockEntry
+		SectionName string `json:"section_name,omitempty"`
+	}
+	cat := s.getCat()
+	blocks := make([]enrichedBlock, len(rep.Blocks))
+	for i, b := range rep.Blocks {
+		blocks[i] = enrichedBlock{BlockEntry: b, SectionName: cat.SectionName(b.HashU32)}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"file":               rep.File,
+		"version":            rep.Version,
+		"size_bytes":         rep.SizeBytes,
+		"code_block_count":   rep.CodeBlockCount,
+		"script_block_count": rep.ScriptBlockCount,
+		"blocks":             blocks,
+	})
+}
+
+func (s *Server) handleSaveGarage(w http.ResponseWriter, r *http.Request) {
+	t, err := s.resolveTarget(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	raw, err := jsav.ReadTarget(t)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	vehs, err := gta6.ListGarage(raw)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	type enrichedVeh struct {
+		gta6.VehicleEntry
+		Class       string `json:"class,omitempty"`
+		ExplorerURL string `json:"explorer_url,omitempty"`
+	}
+	cat := s.getCat()
+	out := make([]enrichedVeh, len(vehs))
+	for i, v := range vehs {
+		ev := enrichedVeh{VehicleEntry: v}
+		if h, err := joaat.ParseHash(v.ModelHash); err == nil {
+			if spec, ok := cat.VehicleName(h); ok {
+				if strings.HasPrefix(ev.Name, "0x") && spec.Name != "" {
+					ev.Name = spec.Name
+				}
+				ev.Class = spec.Class
+				ev.ExplorerURL = spec.ExplorerURL
+			}
+		}
+		out[i] = ev
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(out), "vehicles": out})
+}
+
+func (s *Server) handleSaveRecipe(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	t, err := s.resolveTarget(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var body struct {
+		Recipe gta6.Recipe `json:"recipe"`
+		Apply  bool        `json:"apply"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("invalid JSON body: %v", err))
+		return
+	}
+	raw, err := jsav.ReadTarget(t)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	next, actions, err := gta6.ApplyRecipe(raw, &body.Recipe)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	resp := map[string]any{
+		"file":     t.Display(),
+		"actions":  actions,
+		"old_size": len(raw),
+		"new_size": len(next),
+		"applied":  body.Apply,
+	}
+	if body.Apply {
+		bak, err := jsav.WriteTarget(t, next)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		sum := sha256.Sum256(next)
+		resp["backup_path"] = bak
+		resp["sha256"] = hex.EncodeToString(sum[:])
+	}
+	writeJSON(w, http.StatusOK, resp)
+}

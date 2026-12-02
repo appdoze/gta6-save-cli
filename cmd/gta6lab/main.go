@@ -8,17 +8,20 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
 
+	"gta6-save-cli/internal/api"
 	"gta6-save-cli/internal/asav"
+	"gta6-save-cli/internal/catalog"
 	"gta6-save-cli/internal/gta6"
 	"gta6-save-cli/internal/joaat"
 	"gta6-save-cli/internal/jsav"
 )
 
-const version = "1.0.0"
+const version = "1.1.0"
 
 func usage(w io.Writer) {
 	fmt.Fprintf(w, `gta6lab v%s — Zero-dependency GTA VI CLI Save Editor (PS5 / Xbox / Victory / Whiplash JSAV & ASAV)
@@ -59,6 +62,12 @@ Commands:
     gta6lab asav-inspect --file <asav|zip> [--zip-entry <entry>]
     gta6lab asav-decrypt --file <asav|zip> [--zip-entry <entry>] --key-file <keys.json> --out <SARC.jsav> [--force]
     gta6lab asav-encrypt --file <jsav|zip> [--zip-entry <entry>] --template <orig_asav> [--template-zip-entry <e>] --key-file <keys.json> --out <SARC.asav> [--force]
+
+  Unified 7-Source Data Catalog & Local REST API (six.mics.dev, hashdb, cheats61, xenoking, save-garage, ViceHex, neon-tide):
+    gta6lab catalog-sync   [--cache <dir>] [--sources all|hashdb,cheats61,xenoking,savegarage,vicehex,neontide,sixmics]
+    gta6lab catalog-status [--cache <dir>]
+    gta6lab catalog-search [--cache <dir>] [--category all|vehicles|weapons|cheats|items|sections|stats|outfits|places|explorer] [--q <text>] [--hash <0x...>] [--limit 50]
+    gta6lab api-serve      [--listen 127.0.0.1:7286] [--allow-lan] [--cache <dir>] [--save <path>] [--zip-entry <entry>]
 `, version)
 }
 
@@ -162,6 +171,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			fmt.Fprintln(stderr, "error:", err)
 			return 1
+		}
+		if *full {
+			if cat, err := catalog.Load(""); err == nil {
+				for i := range rep.Inventory.Vehicles {
+					if h, err := joaat.ParseHash(rep.Inventory.Vehicles[i].ModelHash); err == nil {
+						if spec, ok := cat.VehicleName(h); ok && strings.HasPrefix(rep.Inventory.Vehicles[i].Name, "0x") && spec.Name != "" {
+							rep.Inventory.Vehicles[i].Name = spec.Name
+						}
+					}
+				}
+			}
 		}
 		printJSON(stdout, rep)
 		return 0
@@ -311,6 +331,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 					out["tool_name"] = kt.Name
 				}
 			}
+			if cat, err := catalog.Load(""); err == nil {
+				if matches := cat.LookupHash(*wantH); len(matches) > 0 {
+					out["catalog_matches"] = matches
+				}
+				if spec, ok := cat.VehicleName(*wantH); ok {
+					out["catalog_vehicle"] = spec
+				}
+			}
 			printJSON(stdout, out)
 			return 0
 		}
@@ -339,6 +367,29 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			fmt.Fprintln(stderr, "error:", err)
 			return 1
+		}
+		if cat, err := catalog.Load(""); err == nil && len(cat.Sections) > 0 {
+			type enrichedBlock struct {
+				jsav.BlockEntry
+				SectionName string `json:"section_name,omitempty"`
+			}
+			eb := make([]enrichedBlock, len(rep.Blocks))
+			for i, b := range rep.Blocks {
+				eb[i] = enrichedBlock{BlockEntry: b, SectionName: cat.SectionName(b.HashU32)}
+			}
+			printJSON(stdout, map[string]any{
+				"file":               rep.File,
+				"version":            rep.Version,
+				"size_bytes":         rep.SizeBytes,
+				"aligned_16":         rep.Aligned16,
+				"sha256":             rep.SHA256,
+				"json_offset":        rep.JSONOffset,
+				"json_length":        rep.JSONLength,
+				"code_block_count":   rep.CodeBlockCount,
+				"script_block_count": rep.ScriptBlockCount,
+				"blocks":             eb,
+			})
+			return 0
 		}
 		printJSON(stdout, rep)
 		return 0
@@ -744,6 +795,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "error:", err)
 			return 1
 		}
+		if cat, err := catalog.Load(""); err == nil {
+			for i := range vehs {
+				if h, err := joaat.ParseHash(vehs[i].ModelHash); err == nil {
+					if spec, ok := cat.VehicleName(h); ok && strings.HasPrefix(vehs[i].Name, "0x") && spec.Name != "" {
+						vehs[i].Name = spec.Name
+					}
+				}
+			}
+		}
 		printJSON(stdout, vehs)
 		return 0
 
@@ -968,6 +1028,106 @@ func run(args []string, stdout, stderr io.Writer) int {
 			"out":        *outPath,
 			"size_bytes": len(enc),
 		})
+		return 0
+
+	case "catalog-sync":
+		fs := flag.NewFlagSet("catalog-sync", flag.ContinueOnError)
+		cacheDir := fs.String("cache", catalog.DefaultCacheDir(), "Local cache directory for synced catalog files")
+		sources := fs.String("sources", "all", "Comma-separated source IDs: all, hashdb, cheats61, xenoking, savegarage, vicehex, neontide, sixmics")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		man, err := catalog.Sync(*cacheDir, catalog.DefaultSources(), strings.Split(*sources, ","), nil)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		cat, _ := catalog.Load(*cacheDir)
+		out := map[string]any{"manifest": man}
+		if cat != nil {
+			out["stats"] = cat.Stats()
+		}
+		printJSON(stdout, out)
+		return 0
+
+	case "catalog-status":
+		fs := flag.NewFlagSet("catalog-status", flag.ContinueOnError)
+		cacheDir := fs.String("cache", catalog.DefaultCacheDir(), "Local cache directory")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		cat, err := catalog.Load(*cacheDir)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		printJSON(stdout, map[string]any{
+			"stats":   cat.Stats(),
+			"sources": catalog.DefaultSources(),
+		})
+		return 0
+
+	case "catalog-search":
+		fs := flag.NewFlagSet("catalog-search", flag.ContinueOnError)
+		cacheDir := fs.String("cache", catalog.DefaultCacheDir(), "Local cache directory")
+		catFilter := fs.String("category", "all", "Category: all, vehicles, weapons, cheats, outfits, places, explorer, sections, items, slots, stats, json_keys, missions, collectibles, robberies, radio")
+		q := fs.String("q", "", "Substring query")
+		hashStr := fs.String("hash", "", "Exact hex/decimal hash to look up")
+		limit := fs.Int("limit", 50, "Maximum results per category")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		cat, err := catalog.Load(*cacheDir)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		if *hashStr != "" {
+			h, err := joaat.ParseHash(*hashStr)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			out := map[string]any{
+				"hash":    joaat.FormatHex(h),
+				"matches": cat.LookupHash(h),
+			}
+			if v, ok := cat.VehicleName(h); ok {
+				out["vehicle"] = v
+			}
+			printJSON(stdout, out)
+			return 0
+		}
+		printJSON(stdout, cat.Search(*catFilter, *q, *limit))
+		return 0
+
+	case "api-serve":
+		fs := flag.NewFlagSet("api-serve", flag.ContinueOnError)
+		listen := fs.String("listen", "127.0.0.1:7286", "Listen address (loopback only unless --allow-lan)")
+		allowLAN := fs.Bool("allow-lan", false, "Allow binding to non-loopback LAN addresses")
+		cacheDir := fs.String("cache", catalog.DefaultCacheDir(), "Local catalog cache directory")
+		saveFile := fs.String("save", "", "Optional default GTA VI JSAV save or ZIP for /api/v1/save/*")
+		saveZE := fs.String("zip-entry", "", "Optional ZIP entry for --save")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		if err := api.ValidateListenAddr(*listen, *allowLAN); err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		srv, err := api.NewServer(api.Config{
+			CacheDir:    *cacheDir,
+			DefaultSave: jsav.Target{File: *saveFile, ZipEntry: *saveZE},
+		})
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "gta6lab API listening on http://%s (cache=%s)\n", *listen, *cacheDir)
+		if err := http.ListenAndServe(*listen, srv.Handler()); err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
 		return 0
 
 	default:
