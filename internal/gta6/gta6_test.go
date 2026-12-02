@@ -217,3 +217,74 @@ func TestAllFivePhasesEndToEnd(t *testing.T) {
 		t.Fatalf("InspectWardrobe failed: %+v err=%v", wRep, err)
 	}
 }
+
+func TestV13FogConsumablesGarageAddAndPresets(t *testing.T) {
+	orig := buildRichSyntheticSave(t)
+
+	// 1. RevealAllFog
+	regions := []FogRegionInput{
+		{Hash: 1, Kind: "cell"},
+		{Hash: 0x19d17b17, Kind: "named"},
+		{Hash: 3191252, Kind: "cell"},
+	}
+	fogged, fActs, err := RevealAllFog(orig, regions)
+	if err != nil || len(fActs) != 1 {
+		t.Fatalf("RevealAllFog failed: acts=%v err=%v", fActs, err)
+	}
+	fRep, _ := Inspect(fogged, "fog", false)
+	if fRep.FogOfWar.DiscoveredRegions != 4 {
+		t.Fatalf("expected 4 fog regions, got %d", fRep.FogOfWar.DiscoveredRegions)
+	}
+
+	// 2. MaxConsumables (inserts all 8 for Lucia & Jason!)
+	consSave, cActs, err := MaxConsumables(fogged, DefaultConsumables)
+	if err != nil || len(cActs) != 2 {
+		t.Fatalf("MaxConsumables failed: acts=%v err=%v", cActs, err)
+	}
+
+	// 3. AddStockVehicle (aircraft rejected by default, PS5-confirmed car succeeds!)
+	if _, _, err := AddStockVehicle(consSave, StockVehicleInput{ModelHash: 0x609e6002, Name: "Mallard", Aircraft: true, PS5Sure: true}, false, false); err == nil {
+		t.Fatal("expected aircraft add refused without --allow-aircraft")
+	}
+	withCar, msg, err := AddStockVehicle(consSave, StockVehicleInput{ModelHash: 0x00abb0c0, Name: "Carbon RS", Aircraft: false, PS5Sure: true}, false, false)
+	if err != nil || msg == "" {
+		t.Fatalf("AddStockVehicle failed: msg=%q err=%v", msg, err)
+	}
+	carRep, _ := Inspect(withCar, "withCar", true)
+	if carRep.Inventory.GarageVehicles != 3 {
+		t.Fatalf("expected 3 garage vehicles, got %d", carRep.Inventory.GarageVehicles)
+	}
+
+	// 4. Donor export + import round-trip
+	donor, err := ExportVehicleDonor(withCar, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imported, _, err := ImportVehicleDonor(withCar, donor, false)
+	if err != nil {
+		t.Fatalf("ImportVehicleDonor failed: %v", err)
+	}
+	impRep, _ := Inspect(imported, "imp", false)
+	if impRep.Inventory.GarageVehicles != 4 {
+		t.Fatalf("expected 4 vehicles after donor import, got %d", impRep.Inventory.GarageVehicles)
+	}
+
+	// 5. Built-in 100pct and modded-mega presets
+	p100, pActs, err := ApplyPreset(orig, "100pct", PresetOptions{FogRegions: regions})
+	if err != nil || len(pActs) < 5 {
+		t.Fatalf("100pct preset failed: acts=%v err=%v", pActs, err)
+	}
+	r100, _ := Inspect(p100, "100pct", false)
+	if *r100.Completion.OverallPercent != 100 || r100.Challenges[0].Done != 2 || r100.Challenges[1].Done != 0 {
+		t.Fatalf("100pct should unlock achievements (2/2) without forcing cheats (0/2): %+v", r100.Challenges)
+	}
+
+	pMega, mActs, err := ApplyPreset(orig, "modded-mega", PresetOptions{FogRegions: regions, Consumables: DefaultConsumables})
+	if err != nil || len(mActs) < 8 {
+		t.Fatalf("modded-mega preset failed: acts=%v err=%v", mActs, err)
+	}
+	rMega, _ := Inspect(pMega, "mega", false)
+	if rMega.Challenges[1].Done != 2 || rMega.Inventory.AircraftCount != 0 || rMega.Money.LuciaCash != MaxPocketCash {
+		t.Fatalf("modded-mega verify failed: ch=%+v inv=%+v mon=%+v", rMega.Challenges, rMega.Inventory, rMega.Money)
+	}
+}

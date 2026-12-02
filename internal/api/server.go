@@ -95,6 +95,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/save/blocks", s.handleSaveBlocks)
 	mux.HandleFunc("/api/v1/save/garage", s.handleSaveGarage)
 	mux.HandleFunc("/api/v1/save/recipe", s.handleSaveRecipe)
+	mux.HandleFunc("/api/v1/save/preset", s.handleSavePreset)
+	mux.HandleFunc("/api/v1/save/reveal-map", s.handleSaveRevealMap)
+	mux.HandleFunc("/api/v1/save/consumables", s.handleSaveConsumables)
+	mux.HandleFunc("/api/v1/save/add-car", s.handleSaveAddCar)
 	return withCORS(mux)
 }
 
@@ -176,6 +180,10 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			"GET  /api/v1/save/blocks?find=[&file=...&zip_entry=...]",
 			"GET  /api/v1/save/garage[?file=...&zip_entry=...]",
 			"POST /api/v1/save/recipe",
+			"POST /api/v1/save/preset",
+			"POST /api/v1/save/reveal-map",
+			"POST /api/v1/save/consumables",
+			"POST /api/v1/save/add-car",
 		},
 	})
 }
@@ -630,4 +638,209 @@ func (s *Server) handleSaveRecipe(w http.ResponseWriter, r *http.Request) {
 		resp["sha256"] = hex.EncodeToString(sum[:])
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) finishSaveMutation(w http.ResponseWriter, t jsav.Target, oldRaw, newRaw []byte, actions []string, apply bool) {
+	resp := map[string]any{
+		"file":     t.Display(),
+		"actions":  actions,
+		"old_size": len(oldRaw),
+		"new_size": len(newRaw),
+		"applied":  apply,
+	}
+	if apply {
+		bak, err := jsav.WriteTarget(t, newRaw)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		sum := sha256.Sum256(newRaw)
+		resp["backup_path"] = bak
+		resp["sha256"] = hex.EncodeToString(sum[:])
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) catalogFogInputs() []gta6.FogRegionInput {
+	cat := s.getCat()
+	out := make([]gta6.FogRegionInput, 0, len(cat.FogRegions))
+	for _, r := range cat.FogRegions {
+		if h, err := joaat.ParseHash(r.Hash); err == nil {
+			out = append(out, gta6.FogRegionInput{Hash: h, Kind: r.Kind})
+		}
+	}
+	return out
+}
+
+func (s *Server) catalogConsumables() []gta6.ConsumableItem {
+	cat := s.getCat()
+	if len(cat.Consumables) == 0 {
+		return gta6.DefaultConsumables
+	}
+	out := make([]gta6.ConsumableItem, 0, len(cat.Consumables))
+	for _, c := range cat.Consumables {
+		if h, err := joaat.ParseHash(c.Hash); err == nil {
+			out = append(out, gta6.ConsumableItem{Key: c.Key, Hash: h, MaxCap: int64(c.MaxCap)})
+		}
+	}
+	return out
+}
+
+func (s *Server) handleSavePreset(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	t, err := s.resolveTarget(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var body struct {
+		Preset       string `json:"preset"`
+		KeepAircraft bool   `json:"keep_aircraft"`
+		ForceFrozen  bool   `json:"force_frozen"`
+		Apply        bool   `json:"apply"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	raw, err := jsav.ReadTarget(t)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	next, actions, err := gta6.ApplyPreset(raw, body.Preset, gta6.PresetOptions{
+		FogRegions:   s.catalogFogInputs(),
+		Consumables:  s.catalogConsumables(),
+		KeepAircraft: body.KeepAircraft,
+		ForceFrozen:  body.ForceFrozen,
+	})
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.finishSaveMutation(w, t, raw, next, actions, body.Apply)
+}
+
+func (s *Server) handleSaveRevealMap(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	t, err := s.resolveTarget(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var body struct {
+		Apply bool `json:"apply"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	raw, err := jsav.ReadTarget(t)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	next, actions, err := gta6.RevealAllFog(raw, s.catalogFogInputs())
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.finishSaveMutation(w, t, raw, next, actions, body.Apply)
+}
+
+func (s *Server) handleSaveConsumables(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	t, err := s.resolveTarget(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var body struct {
+		Apply bool `json:"apply"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	raw, err := jsav.ReadTarget(t)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	next, actions, err := gta6.MaxConsumables(raw, s.catalogConsumables())
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.finishSaveMutation(w, t, raw, next, actions, body.Apply)
+}
+
+func (s *Server) handleSaveAddCar(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	t, err := s.resolveTarget(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var body struct {
+		Query             string `json:"query"`
+		AllowAircraft     bool   `json:"allow_aircraft"`
+		AllowExperimental bool   `json:"allow_experimental"`
+		Apply             bool   `json:"apply"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cat := s.getCat()
+	qLow := strings.ToLower(strings.TrimSpace(body.Query))
+	var chosen *catalog.VehicleBuildSpec
+	for i := range cat.VehicleBuilds {
+		b := &cat.VehicleBuilds[i]
+		if strings.EqualFold(b.Label, qLow) || strings.EqualFold(b.ModelName, qLow) || strings.EqualFold(b.ModelHash, qLow) {
+			chosen = b
+			break
+		}
+	}
+	if chosen == nil {
+		for i := range cat.VehicleBuilds {
+			b := &cat.VehicleBuilds[i]
+			if strings.Contains(strings.ToLower(b.Label), qLow) || strings.Contains(strings.ToLower(b.ModelName), qLow) {
+				chosen = b
+				break
+			}
+		}
+	}
+	if chosen == nil {
+		writeErr(w, http.StatusNotFound, fmt.Sprintf("no stock vehicle build matching %q", body.Query))
+		return
+	}
+	raw, err := jsav.ReadTarget(t)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	specH, _ := joaat.ParseHash(chosen.SpecHash)
+	name := chosen.Label
+	if name == "" {
+		name = chosen.ModelName
+	}
+	next, msg, err := gta6.AddStockVehicle(raw, gta6.StockVehicleInput{
+		ModelHash: chosen.ModelU32,
+		Name:      name,
+		SpecHash:  specH,
+		Aircraft:  chosen.Aircraft,
+		PS5Sure:   chosen.PS5Sure,
+	}, body.AllowAircraft, body.AllowExperimental)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.finishSaveMutation(w, t, raw, next, []string{msg}, body.Apply)
 }

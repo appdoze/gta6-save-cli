@@ -51,29 +51,37 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 .\bin\gta6lab.exe money --file .\SARC0000 --lucia-cash 20000 --jason-cash 20000 --savings 2000000 --bank 999999999 --apply
 .\bin\gta6lab.exe money --file .\SARC0000 --max --apply
 .\bin\gta6lab.exe player --file .\SARC0000 --active jason --health 100 --armour 150 --relationship 100 --apply
-.\bin\gta6lab.exe world --file .\SARC0000 --time 18:30:00 --date 2026-12-02 --teleport vice-beach --apply
+.\bin\gta6lab.exe world --file .\SARC0000 --time 18:30:00 --date 2026-12-02 --teleport "The Rusty Anchor" --reveal-map --apply
 .\bin\gta6lab.exe cheats --file .\SARC0000 --set cheats --apply
 ```
 
-### Phase 3 — Armory, Tools & Wardrobe
+### Phase 3 — Armory, Consumables, Tools & Wardrobe
 ```powershell
-.\bin\gta6lab.exe armory --file .\SARC0000 --ammo-cap 999 --grant-tools --apply
+.\bin\gta6lab.exe armory --file .\SARC0000 --ammo-cap 999 --max-consumables --grant-tools --apply
 .\bin\gta6lab.exe wardrobe --file .\SARC0000
 ```
 
-### Phase 4 — Garage, Custom Plates, Donor Export & Subsystem Transplant
+### Phase 4 — Garage, Add/Import Vehicle, Custom Plates & Subsystem Transplant
 ```powershell
 .\bin\gta6lab.exe garage --file .\SARC0000 --list
+.\bin\gta6lab.exe garage --file .\SARC0000 --add-car "Carbon RS" --apply
 .\bin\gta6lab.exe garage --file .\SARC0000 --set-plate-idx 30 --plate "GTA6LAB" --apply
 .\bin\gta6lab.exe garage --file .\SARC0000 --remove-aircraft --apply
 .\bin\gta6lab.exe garage --file .\SARC0000 --export-idx 30 --out .\rhino_donor.json
+.\bin\gta6lab.exe garage --file .\my_SARC0006 --import-car .\rhino_donor.json --apply
 
 # Transplant 100% map fog, challenges, or tools cleanly from a donor save into your personal save
 .\bin\gta6lab.exe transplant --from .\100pct_SARC0000 --to .\my_SARC0006 --subsystems fog,tools --apply
 ```
 
-### Phase 5 — Completion, Declarative Recipes & Layer-2 `ASAV`
+### Phase 5 — Built-in Presets (`100pct` & `modded-mega`), Completion, Recipes & Layer-2 `ASAV`
 ```powershell
+# One-command 100% Progression preset (clean 100%, 889 fog regions, achievements, challenges, tools, $2M savings)
+.\bin\gta6lab.exe preset --file .\SARC0006 --name 100pct --apply
+
+# One-command 100% + Modded Mega preset (adds all 61 cheats, max cash/bank/savings, max ammo, all 8 PS5 consumables, armour 150, strips risky aircraft)
+.\bin\gta6lab.exe preset --file .\SARC0006 --name modded-mega --apply
+
 .\bin\gta6lab.exe complete --file .\SARC0000 --overall 100 --story 100 --apply
 .\bin\gta6lab.exe recipe --file .\SARC0000 --recipe .\my_preset.json --apply
 .\bin\gta6lab.exe asav-inspect --file .\PPSA38500_saves_dec.zip --zip-entry PPSA38500/sdimg_SAVEDATASARC0006/SARC0006
