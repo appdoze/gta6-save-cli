@@ -98,7 +98,21 @@ func DefaultSources() []SourceDef {
 				{LocalPath: "hashdb/text_ids.tsv", URL: ghHashDB + "data/save/text_ids.tsv", Kind: "tsv"},
 				{LocalPath: "hashdb/game_data.tsv", URL: ghHashDB + "data/game/game_data.tsv", Kind: "tsv"},
 				{LocalPath: "hashdb/stations.tsv", URL: ghHashDB + "data/radio/stations.tsv", Kind: "tsv"},
+				{LocalPath: "hashdb/song_names.tsv", URL: ghHashDB + "data/radio/song_names.tsv", Kind: "tsv"},
+				{LocalPath: "hashdb/tracklist.tsv", URL: ghHashDB + "data/radio/tracklist.tsv", Kind: "tsv"},
+				{LocalPath: "hashdb/natives.tsv", URL: ghHashDB + "data/natives/natives.tsv", Kind: "tsv"},
+				{LocalPath: "hashdb/traffic_areas.tsv", URL: ghHashDB + "data/traffic/areas.tsv", Kind: "tsv"},
+				{LocalPath: "hashdb/traffic_schedules.tsv", URL: ghHashDB + "data/traffic/schedules.tsv", Kind: "tsv"},
+				{LocalPath: "hashdb/traffic_zones.tsv", URL: ghHashDB + "data/traffic/zones.tsv", Kind: "tsv"},
 			},
+		},
+		{
+			ID:          "community",
+			Name:        "NotHGM/gta6-hash-database (2.4M Community Shards — Opt-In ~149 MB)",
+			Homepage:    "https://github.com/NotHGM/gta6-hash-database/tree/main/data/community",
+			License:     "MIT",
+			Description: "All 16 hex-sharded community JOAAT hash tables (hashes_0.tsv .. hashes_f.tsv, 2.42M hashes); streamed on-demand by first hex nibble",
+			Files:       communityShardFiles(ghHashDB),
 		},
 		{
 			ID:          "cheats61",
@@ -124,6 +138,10 @@ func DefaultSources() []SourceDef {
 				{LocalPath: "xenoking/outfit_presets_56.json", URL: xenoBase + "data/gta6/outfit-library/outfit_presets_56.json", Kind: "json"},
 				{LocalPath: "xenoking/modded_outfits.json", URL: xenoBase + "data/gta6/modded-outfits/modded_outfits.json", Kind: "json"},
 				{LocalPath: "xenoking/gamemap.json", URL: xenoBase + "data/gta6/gamemap/gamemap.json", Kind: "json"},
+				{LocalPath: "xenoking/garments_catalog.json", URL: xenoBase + "data/gta6/garments_catalog.json", Kind: "json"},
+				{LocalPath: "xenoking/clothing_observations.json", URL: xenoBase + "data/gta6/clothing-observations.json", Kind: "json"},
+				{LocalPath: "xenoking/harvested_cars.json", URL: xenoBase + "data/gta6-cars/harvested-cars.json", Kind: "json"},
+				{LocalPath: "xenoking/master_database.json", URL: xenoBase + "data/gta6/metadata/master_database.json", Kind: "json"},
 			},
 		},
 		{
@@ -131,13 +149,17 @@ func DefaultSources() []SourceDef {
 			Name:        "NotHGM/save-garage",
 			Homepage:    "https://github.com/NotHGM/save-garage",
 			License:     "GPL-3.0",
-			Description: "Upstream PS5-confirmed Save Garage data modules (consumables, fog regions, trophies, guns, garage stock, completion)",
+			Description: "Upstream PS5-confirmed Save Garage data modules (consumables, fog regions, trophies, guns, garage stock, items, outfits, completion)",
 			Files: []SourceFile{
 				{LocalPath: "savegarage/consumables.py", URL: ghGarage + "engine/consumables.py", Kind: "py"},
 				{LocalPath: "savegarage/fogdata.py", URL: ghGarage + "engine/fogdata.py", Kind: "py"},
 				{LocalPath: "savegarage/trophydata.py", URL: ghGarage + "engine/trophydata.py", Kind: "py"},
 				{LocalPath: "savegarage/gundata.py", URL: ghGarage + "engine/gundata.py", Kind: "py"},
+				{LocalPath: "savegarage/gunvariants.py", URL: ghGarage + "engine/gunvariants.py", Kind: "py"},
 				{LocalPath: "savegarage/garagedata.py", URL: ghGarage + "engine/garagedata.py", Kind: "py"},
+				{LocalPath: "savegarage/garagestock.py", URL: ghGarage + "engine/garagestock.py", Kind: "py"},
+				{LocalPath: "savegarage/itemcatalog.py", URL: ghGarage + "engine/itemcatalog.py", Kind: "py"},
+				{LocalPath: "savegarage/outfitdata.py", URL: ghGarage + "engine/outfitdata.py", Kind: "py"},
 				{LocalPath: "savegarage/completiondata.py", URL: ghGarage + "engine/completiondata.py", Kind: "py"},
 			},
 		},
@@ -149,6 +171,7 @@ func DefaultSources() []SourceDef {
 			Description: "Cross-platform PS5/Xbox/Victory/Whiplash GTA VI save editor data tables",
 			Files: []SourceFile{
 				{LocalPath: "vicehex/cheatdata.py", URL: ghVice + "engine/cheatdata.py", Kind: "py"},
+				{LocalPath: "vicehex/completiondata.py", URL: ghVice + "engine/completiondata.py", Kind: "py"},
 				{LocalPath: "vicehex/fogdata.py", URL: ghVice + "engine/fogdata.py", Kind: "py"},
 				{LocalPath: "vicehex/gundata.py", URL: ghVice + "engine/gundata.py", Kind: "py"},
 				{LocalPath: "vicehex/hash_database.py", URL: ghVice + "engine/hash_database.py", Kind: "py"},
@@ -159,8 +182,10 @@ func DefaultSources() []SourceDef {
 			Name:        "NeonTideVI/neon-tide",
 			Homepage:    "https://github.com/NeonTideVI/neon-tide",
 			License:     "GPL-3.0",
-			Description: "Rust GTA VI garage/vehicle builds (143 models), fog cell mappings, weapons, garments, and outfit presets",
+			Description: "Rust GTA VI garage/vehicle builds (143+ models), fog cell mappings, weapons, garments, and outfit presets",
 			Files: []SourceFile{
+				{LocalPath: "neontide/builds.rs", URL: ghNeon + "neon-save-editor/src/builds.rs", Kind: "rs"},
+				{LocalPath: "neontide/garments.rs", URL: ghNeon + "neon-save-editor/src/garments.rs", Kind: "rs"},
 				{LocalPath: "neontide/fog_cells.rs", URL: ghNeon + "neon-save-editor/src/fog_cells.rs", Kind: "rs"},
 				{LocalPath: "neontide/vehicles.rs", URL: ghNeon + "neon-save-editor/src/vehicles.rs", Kind: "rs"},
 				{LocalPath: "neontide/weapons.rs", URL: ghNeon + "neon-save-editor/src/weapons.rs", Kind: "rs"},
@@ -194,13 +219,18 @@ func Sync(cacheDir string, sources []SourceDef, selected []string, client *http.
 	}
 
 	wantAll := len(selected) == 0
+	wantFull := false
 	want := map[string]bool{}
 	for _, s := range selected {
 		for _, p := range strings.Split(s, ",") {
 			t := strings.ToLower(strings.TrimSpace(p))
-			if t == "all" || t == "" {
+			switch t {
+			case "all", "":
 				wantAll = true
-			} else {
+			case "full", "everything":
+				wantAll = true
+				wantFull = true
+			default:
 				want[t] = true
 			}
 		}
@@ -212,7 +242,12 @@ func Sync(cacheDir string, sources []SourceDef, selected []string, client *http.
 	}
 	var jobs []job
 	for _, s := range sources {
-		if !wantAll && !want[strings.ToLower(s.ID)] {
+		idLow := strings.ToLower(s.ID)
+		// "all" syncs all 7 fast sources (~8 MB); "community" (~149 MB) is opt-in via "community" or "full".
+		if idLow == "community" && !want["community"] && !wantFull {
+			continue
+		}
+		if !wantAll && !want[idLow] {
 			continue
 		}
 		for _, f := range s.Files {
@@ -309,4 +344,18 @@ func LoadManifest(cacheDir string) (*SyncManifest, error) {
 		return nil, err
 	}
 	return &m, nil
+}
+
+func communityShardFiles(ghHashDB string) []SourceFile {
+	const hexChars = "0123456789abcdef"
+	files := make([]SourceFile, 0, 16)
+	for i := 0; i < len(hexChars); i++ {
+		c := string(hexChars[i])
+		files = append(files, SourceFile{
+			LocalPath: "community/hashes_" + c + ".tsv",
+			URL:       ghHashDB + "data/community/hashes_" + c + ".tsv",
+			Kind:      "tsv",
+		})
+	}
+	return files
 }

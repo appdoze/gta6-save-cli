@@ -81,3 +81,68 @@ func TestSyncAndUnifiedIndex(t *testing.T) {
 		t.Fatalf("expected cross-linked six.mics.dev URL, got %+v", res.Vehicles)
 	}
 }
+
+func TestHeavyParsersAndCommunityShard(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/gamemap.json", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"cats":[{"i":0,"id":"named","label":"Named places"}],"labels":[{"h":"f060edf5","n":"Leonida","key":"region_leonida_name","type":"state","x":-3157.8,"y":1850.7,"z":100.0}],"pois":[[0,-2246.2,-5274.1,"The Rusty Anchor"]]}`))
+	})
+	mux.HandleFunc("/garments_catalog.json", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"inventory_slots":[{"hash":"0x01add2ee","name":"slotid_wardrobe_wristwear_left"}],"items":[{"hash":"0xe3c07ceb","name":"outfit_robes_001","inventory_slot":"slotid_wardrobe_tops"},{"hash":"0x11223344","name":"hair_style_01","inventory_slot":"slotid_hair"}]}`))
+	})
+	mux.HandleFunc("/consumables.py", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("CONSUMABLES = (('adrenaline', 'consumable_pocket_bullshark_001', 3), ('cigarettes', 'consumable_pocket_cigarettes_001', 40))\nORDER = []\n"))
+	})
+	mux.HandleFunc("/trophydata.py", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("TROPHIES = (_n('vice_got_a_price', 'Vice Got a Price!', PLATINUM, 'Earn every other trophy.', 'platinum'),)\n"))
+	})
+	mux.HandleFunc("/fogdata.py", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("NAMED = ('region_vice_beach', 'region_kalaga')\nCELLS = (3191252, 8927397)\n"))
+	})
+	mux.HandleFunc("/builds.rs", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("// carbonrs: Carbon RS\nBuild { model: 0x00abb0c0, spec: 0xc71540cc, config: 0x0990f6ab, item: 0xa0abd19c, air: false, sure: true, preset: 0, donor: false, parts: &[0x347f22b5, 0x2def39fa] },\n"))
+	})
+	mux.HandleFunc("/hashes_a.tsv", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("hash\tname\naabbccdd\tsecret_community_asset\n"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	sources := []SourceDef{
+		{ID: "xenoking", Files: []SourceFile{
+			{LocalPath: "xenoking/gamemap.json", URL: srv.URL + "/gamemap.json", Kind: "json"},
+			{LocalPath: "xenoking/garments_catalog.json", URL: srv.URL + "/garments_catalog.json", Kind: "json"},
+		}},
+		{ID: "savegarage", Files: []SourceFile{
+			{LocalPath: "savegarage/consumables.py", URL: srv.URL + "/consumables.py", Kind: "py"},
+			{LocalPath: "savegarage/trophydata.py", URL: srv.URL + "/trophydata.py", Kind: "py"},
+			{LocalPath: "savegarage/fogdata.py", URL: srv.URL + "/fogdata.py", Kind: "py"},
+		}},
+		{ID: "neontide", Files: []SourceFile{
+			{LocalPath: "neontide/builds.rs", URL: srv.URL + "/builds.rs", Kind: "rs"},
+		}},
+		{ID: "community", Files: []SourceFile{
+			{LocalPath: "community/hashes_a.tsv", URL: srv.URL + "/hashes_a.tsv", Kind: "tsv"},
+		}},
+	}
+
+	tmp := t.TempDir()
+	man, err := Sync(tmp, sources, []string{"full"}, srv.Client())
+	if err != nil || man.TotalOK != 7 || man.TotalErr != 0 {
+		t.Fatalf("full sync failed: man=%+v err=%v", man, err)
+	}
+	cat, err := Load(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := cat.Stats()
+	if st.Places != 2 || st.Garments != 2 || st.Consumables != 2 || st.Trophies != 1 || st.FogRegions != 4 || st.VehicleBuilds != 1 || st.CommunityShards != 1 {
+		t.Fatalf("unexpected stats: %+v", st)
+	}
+	if !cat.Garments[1].ShopRisk || cat.Garments[0].ShopRisk {
+		t.Fatalf("expected hair flagged ShopRisk=true and tops false: %+v", cat.Garments)
+	}
+	if hits := cat.LookupHash(0xaabbccdd); len(hits) != 1 || hits[0].Name != "secret_community_asset" {
+		t.Fatalf("expected community shard fallback hit, got %+v", hits)
+	}
+}

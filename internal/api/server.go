@@ -80,8 +80,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/search", s.handleSearch)
 	mux.HandleFunc("/api/v1/sections", s.handleSections)
 	mux.HandleFunc("/api/v1/vehicles", s.handleVehicles)
+	mux.HandleFunc("/api/v1/vehicle-builds", s.handleVehicleBuilds)
 	mux.HandleFunc("/api/v1/weapons", s.handleWeapons)
 	mux.HandleFunc("/api/v1/cheats", s.handleCheats)
+	mux.HandleFunc("/api/v1/consumables", s.handleConsumables)
+	mux.HandleFunc("/api/v1/trophies", s.handleTrophies)
+	mux.HandleFunc("/api/v1/fog-regions", s.handleFogRegions)
+	mux.HandleFunc("/api/v1/garments", s.handleGarments)
 	mux.HandleFunc("/api/v1/outfits", s.handleOutfits)
 	mux.HandleFunc("/api/v1/places", s.handlePlaces)
 	mux.HandleFunc("/api/v1/explorer", s.handleExplorer)
@@ -156,8 +161,13 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			"GET  /api/v1/search?q=<text>&category=<all|vehicles|weapons|cheats|items|sections|stats|outfits|places|explorer>&limit=50",
 			"GET  /api/v1/sections",
 			"GET  /api/v1/vehicles?q=&class=&limit=100",
+			"GET  /api/v1/vehicle-builds?q=&sure_only=1&no_aircraft=1&limit=100",
 			"GET  /api/v1/weapons?q=&limit=100",
 			"GET  /api/v1/cheats?q=",
+			"GET  /api/v1/consumables",
+			"GET  /api/v1/trophies?q=&grade=",
+			"GET  /api/v1/fog-regions?q=&kind=named|cell|all&limit=200",
+			"GET  /api/v1/garments?q=&slot=&safe_only=1&limit=100",
 			"GET  /api/v1/outfits?q=&limit=100",
 			"GET  /api/v1/places?q=&limit=100",
 			"GET  /api/v1/explorer?category=&q=&limit=100",
@@ -312,6 +322,99 @@ func (s *Server) handleCheats(w http.ResponseWriter, r *http.Request) {
 	cat := s.getCat()
 	res := cat.Search("cheats", r.URL.Query().Get("q"), parseLimit(r, 100))
 	writeJSON(w, http.StatusOK, map[string]any{"count": len(res.Cheats), "total": len(cat.Cheats), "cheats": res.Cheats})
+}
+
+func (s *Server) handleVehicleBuilds(w http.ResponseWriter, r *http.Request) {
+	cat := s.getCat()
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	sureOnly := r.URL.Query().Get("sure_only") == "1" || r.URL.Query().Get("sure_only") == "true"
+	noAir := r.URL.Query().Get("no_aircraft") == "1" || r.URL.Query().Get("no_aircraft") == "true"
+	limit := parseLimit(r, 100)
+	var out []catalog.VehicleBuildSpec
+	for _, b := range cat.VehicleBuilds {
+		if sureOnly && !b.PS5Sure {
+			continue
+		}
+		if noAir && b.Aircraft {
+			continue
+		}
+		if q != "" && !strings.Contains(strings.ToLower(b.Label), q) && !strings.Contains(strings.ToLower(b.ModelName), q) && !strings.Contains(strings.ToLower(b.ModelHash), q) {
+			continue
+		}
+		out = append(out, b)
+		if len(out) >= limit {
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(out), "total": len(cat.VehicleBuilds), "vehicle_builds": out})
+}
+
+func (s *Server) handleConsumables(w http.ResponseWriter, r *http.Request) {
+	cat := s.getCat()
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(cat.Consumables), "consumables": cat.Consumables})
+}
+
+func (s *Server) handleTrophies(w http.ResponseWriter, r *http.Request) {
+	cat := s.getCat()
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	grade := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("grade")))
+	var out []catalog.TrophySpec
+	for _, tr := range cat.Trophies {
+		if grade != "" && tr.Grade != grade {
+			continue
+		}
+		if q != "" && !strings.Contains(strings.ToLower(tr.Name), q) && !strings.Contains(strings.ToLower(tr.Description), q) && !strings.Contains(strings.ToLower(tr.Category), q) {
+			continue
+		}
+		out = append(out, tr)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(out), "total": len(cat.Trophies), "trophies": out})
+}
+
+func (s *Server) handleFogRegions(w http.ResponseWriter, r *http.Request) {
+	cat := s.getCat()
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	kind := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("kind")))
+	limit := parseLimit(r, 200)
+	var out []catalog.FogRegionSpec
+	for _, fg := range cat.FogRegions {
+		if kind != "" && kind != "all" && fg.Kind != kind {
+			continue
+		}
+		if q != "" && !strings.Contains(strings.ToLower(fg.ID), q) && !strings.Contains(strings.ToLower(fg.Hash), q) {
+			continue
+		}
+		out = append(out, fg)
+		if len(out) >= limit {
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(out), "total": len(cat.FogRegions), "fog_regions": out})
+}
+
+func (s *Server) handleGarments(w http.ResponseWriter, r *http.Request) {
+	cat := s.getCat()
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	slot := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("slot")))
+	safeOnly := r.URL.Query().Get("safe_only") == "1" || r.URL.Query().Get("safe_only") == "true"
+	limit := parseLimit(r, 100)
+	var out []catalog.GarmentSpec
+	for _, g := range cat.Garments {
+		if safeOnly && g.ShopRisk {
+			continue
+		}
+		if slot != "" && !strings.Contains(strings.ToLower(g.InventorySlot), slot) {
+			continue
+		}
+		if q != "" && !strings.Contains(strings.ToLower(g.Name), q) && !strings.Contains(strings.ToLower(g.Hash), q) && !strings.Contains(strings.ToLower(g.InventorySlot), q) {
+			continue
+		}
+		out = append(out, g)
+		if len(out) >= limit {
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(out), "total": len(cat.Garments), "garments": out})
 }
 
 func (s *Server) handleOutfits(w http.ResponseWriter, r *http.Request) {

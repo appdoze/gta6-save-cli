@@ -87,18 +87,24 @@ type ExplorerEntry struct {
 
 // CatalogStats reports indexed entity counts across all 7 sources.
 type CatalogStats struct {
-	CacheDir      string         `json:"cache_dir"`
-	Synced        bool           `json:"synced"`
-	UpdatedAt     string         `json:"updated_at,omitempty"`
-	TotalHashes   int            `json:"total_hashes"`
-	Sections      int            `json:"sections"`
-	Vehicles      int            `json:"vehicles"`
-	Weapons       int            `json:"weapons"`
-	Cheats        int            `json:"cheats"`
-	Outfits       int            `json:"outfits"`
-	Places        int            `json:"places"`
-	ExplorerPages int            `json:"explorer_pages"`
-	ByCategory    map[string]int `json:"hashes_by_category"`
+	CacheDir        string         `json:"cache_dir"`
+	Synced          bool           `json:"synced"`
+	UpdatedAt       string         `json:"updated_at,omitempty"`
+	TotalHashes     int            `json:"total_hashes"`
+	Sections        int            `json:"sections"`
+	Vehicles        int            `json:"vehicles"`
+	VehicleBuilds   int            `json:"vehicle_builds"`
+	Weapons         int            `json:"weapons"`
+	Cheats          int            `json:"cheats"`
+	Consumables     int            `json:"consumables"`
+	Trophies        int            `json:"trophies"`
+	FogRegions      int            `json:"fog_regions"`
+	Garments        int            `json:"garments"`
+	Outfits         int            `json:"outfits"`
+	Places          int            `json:"places"`
+	ExplorerPages   int            `json:"explorer_pages"`
+	CommunityShards int            `json:"community_shards_cached"`
+	ByCategory      map[string]int `json:"hashes_by_category"`
 }
 
 // Catalog is the unified in-memory index loaded from local cached files.
@@ -106,15 +112,20 @@ type Catalog struct {
 	CacheDir string
 	Manifest *SyncManifest
 
-	Hashes   map[uint32][]HashEntry
-	Sections map[uint32]HashEntry
-	Vehicles []VehicleSpec
-	VehByH   map[uint32]VehicleSpec
-	Weapons  []WeaponSpec
-	Cheats   []CheatSpec
-	Outfits  []OutfitSpec
-	Places   []PlaceSpec
-	Explorer []ExplorerEntry
+	Hashes        map[uint32][]HashEntry
+	Sections      map[uint32]HashEntry
+	Vehicles      []VehicleSpec
+	VehByH        map[uint32]VehicleSpec
+	VehicleBuilds []VehicleBuildSpec
+	Weapons       []WeaponSpec
+	Cheats        []CheatSpec
+	Consumables   []ConsumableSpec
+	Trophies      []TrophySpec
+	FogRegions    []FogRegionSpec
+	Garments      []GarmentSpec
+	Outfits       []OutfitSpec
+	Places        []PlaceSpec
+	Explorer      []ExplorerEntry
 }
 
 // Load parses all available synced catalog files from cacheDir into a unified Catalog.
@@ -157,6 +168,11 @@ func Load(cacheDir string) (*Catalog, error) {
 		{"hashdb/text_ids.tsv", "text"},
 		{"hashdb/game_data.tsv", "game"},
 		{"hashdb/stations.tsv", "radio"},
+		{"hashdb/song_names.tsv", "radio"},
+		{"hashdb/natives.tsv", "natives"},
+		{"hashdb/traffic_areas.tsv", "traffic"},
+		{"hashdb/traffic_schedules.tsv", "traffic"},
+		{"hashdb/traffic_zones.tsv", "traffic"},
 	}
 	for _, tb := range tsvTables {
 		cat.loadHashTSV(filepath.Join(cacheDir, filepath.FromSlash(tb.file)), tb.category)
@@ -166,13 +182,23 @@ func Load(cacheDir string) (*Catalog, error) {
 	// 3. Load Eizovoid 61 cheats CSV
 	cat.loadCheatsCSV(filepath.Join(cacheDir, "cheats61", "cheats.csv"))
 
-	// 4. Load XenoKing JSON catalogs (vehicles, weapons, outfits, map places)
+	// 4. Load XenoKing JSON catalogs (vehicles, weapons, outfits, garments, map places)
 	cat.loadVehiclesJSON(filepath.Join(cacheDir, "xenoking", "vehicles_v3.json"), explorerBySlug)
 	cat.loadVehiclesJSON(filepath.Join(cacheDir, "xenoking", "car_library.json"), explorerBySlug)
+	cat.loadVehiclesJSON(filepath.Join(cacheDir, "xenoking", "harvested_cars.json"), explorerBySlug)
 	cat.loadWeaponsJSON(filepath.Join(cacheDir, "xenoking", "weapons_v3.json"), explorerBySlug)
 	cat.loadOutfitsJSON(filepath.Join(cacheDir, "xenoking", "outfit_presets_56.json"), "preset")
 	cat.loadOutfitsJSON(filepath.Join(cacheDir, "xenoking", "modded_outfits.json"), "modded")
-	cat.loadGameMapJSON(filepath.Join(cacheDir, "xenoking", "gamemap.json"), explorerBySlug)
+	cat.loadGarmentsCatalog(filepath.Join(cacheDir, "xenoking", "garments_catalog.json"))
+	cat.loadGameMapPlaces(filepath.Join(cacheDir, "xenoking", "gamemap.json"), explorerBySlug)
+
+	// 5. Load Save Garage Python data tables (consumables, trophies, fog regions)
+	cat.loadConsumablesPy(filepath.Join(cacheDir, "savegarage", "consumables.py"))
+	cat.loadTrophiesPy(filepath.Join(cacheDir, "savegarage", "trophydata.py"))
+	cat.loadFogDataPy(filepath.Join(cacheDir, "savegarage", "fogdata.py"))
+
+	// 6. Load Neon Tide Rust stock vehicle builds (builds.rs)
+	cat.loadNeonTideBuildsRs(filepath.Join(cacheDir, "neontide", "builds.rs"))
 
 	// Sort vehicle/weapon/place slices deterministically
 	sort.Slice(cat.Vehicles, func(i, j int) bool { return strings.ToLower(cat.Vehicles[i].Name) < strings.ToLower(cat.Vehicles[j].Name) })
@@ -192,18 +218,32 @@ func (c *Catalog) Stats() CatalogStats {
 			totalH++
 		}
 	}
+	shards := 0
+	if ents, err := os.ReadDir(filepath.Join(c.CacheDir, "community")); err == nil {
+		for _, e := range ents {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".tsv") {
+				shards++
+			}
+		}
+	}
 	st := CatalogStats{
-		CacheDir:      c.CacheDir,
-		Synced:        c.Manifest != nil || totalH > 0 || len(c.Vehicles) > 0,
-		TotalHashes:   totalH,
-		Sections:      len(c.Sections),
-		Vehicles:      len(c.Vehicles),
-		Weapons:       len(c.Weapons),
-		Cheats:        len(c.Cheats),
-		Outfits:       len(c.Outfits),
-		Places:        len(c.Places),
-		ExplorerPages: len(c.Explorer),
-		ByCategory:    byCat,
+		CacheDir:        c.CacheDir,
+		Synced:          c.Manifest != nil || totalH > 0 || len(c.Vehicles) > 0,
+		TotalHashes:     totalH,
+		Sections:        len(c.Sections),
+		Vehicles:        len(c.Vehicles),
+		VehicleBuilds:   len(c.VehicleBuilds),
+		Weapons:         len(c.Weapons),
+		Cheats:          len(c.Cheats),
+		Consumables:     len(c.Consumables),
+		Trophies:        len(c.Trophies),
+		FogRegions:      len(c.FogRegions),
+		Garments:        len(c.Garments),
+		Outfits:         len(c.Outfits),
+		Places:          len(c.Places),
+		ExplorerPages:   len(c.Explorer),
+		CommunityShards: shards,
+		ByCategory:      byCat,
 	}
 	if c.Manifest != nil {
 		st.UpdatedAt = c.Manifest.UpdatedAt
@@ -211,9 +251,14 @@ func (c *Catalog) Stats() CatalogStats {
 	return st
 }
 
-// LookupHash returns all known catalog decodings for a uint32 hash.
+// LookupHash returns all known catalog decodings for a uint32 hash,
+// falling back to on-demand hex-sharded community lookup when cached.
 func (c *Catalog) LookupHash(h uint32) []HashEntry {
-	return c.Hashes[h]
+	out := append([]HashEntry(nil), c.Hashes[h]...)
+	if len(out) == 0 {
+		out = c.LookupCommunityShard(h)
+	}
+	return out
 }
 
 // SectionName returns the decoded human name of a JSAV block hash if known.
@@ -232,16 +277,21 @@ func (c *Catalog) VehicleName(h uint32) (VehicleSpec, bool) {
 
 // SearchResult is returned by unified catalog search across categories.
 type SearchResult struct {
-	Query    string          `json:"query"`
-	Category string          `json:"category"`
-	Count    int             `json:"count"`
-	Hashes   []HashEntry     `json:"hashes,omitempty"`
-	Vehicles []VehicleSpec   `json:"vehicles,omitempty"`
-	Weapons  []WeaponSpec    `json:"weapons,omitempty"`
-	Cheats   []CheatSpec     `json:"cheats,omitempty"`
-	Outfits  []OutfitSpec    `json:"outfits,omitempty"`
-	Places   []PlaceSpec     `json:"places,omitempty"`
-	Explorer []ExplorerEntry `json:"explorer,omitempty"`
+	Query         string             `json:"query"`
+	Category      string             `json:"category"`
+	Count         int                `json:"count"`
+	Hashes        []HashEntry        `json:"hashes,omitempty"`
+	Vehicles      []VehicleSpec      `json:"vehicles,omitempty"`
+	VehicleBuilds []VehicleBuildSpec `json:"vehicle_builds,omitempty"`
+	Weapons       []WeaponSpec       `json:"weapons,omitempty"`
+	Cheats        []CheatSpec        `json:"cheats,omitempty"`
+	Consumables   []ConsumableSpec   `json:"consumables,omitempty"`
+	Trophies      []TrophySpec       `json:"trophies,omitempty"`
+	FogRegions    []FogRegionSpec    `json:"fog_regions,omitempty"`
+	Garments      []GarmentSpec      `json:"garments,omitempty"`
+	Outfits       []OutfitSpec       `json:"outfits,omitempty"`
+	Places        []PlaceSpec        `json:"places,omitempty"`
+	Explorer      []ExplorerEntry    `json:"explorer,omitempty"`
 }
 
 // Search queries the unified catalog across one or all categories.
@@ -328,7 +378,57 @@ func (c *Catalog) Search(category, query string, limit int) SearchResult {
 			}
 		}
 	}
-	if catLow == "all" || catLow == "hashes" || catLow == "sections" || catLow == "items" || catLow == "stats" || catLow == "json_keys" || catLow == "slots" || catLow == "missions" || catLow == "collectibles" || catLow == "robberies" || catLow == "radio" {
+	if catLow == "all" || catLow == "garments" {
+		for _, g := range c.Garments {
+			if matchStr(g.Name, g.Hash, g.InventorySlot, g.Type, g.NameTag) {
+				res.Garments = append(res.Garments, g)
+				if len(res.Garments) >= limit {
+					break
+				}
+			}
+		}
+	}
+	if catLow == "all" || catLow == "consumables" {
+		for _, co := range c.Consumables {
+			if matchStr(co.Key, co.ItemName, co.Hash) {
+				res.Consumables = append(res.Consumables, co)
+				if len(res.Consumables) >= limit {
+					break
+				}
+			}
+		}
+	}
+	if catLow == "all" || catLow == "trophies" {
+		for _, tr := range c.Trophies {
+			if matchStr(tr.ID, tr.Name, tr.Grade, tr.Description, tr.Category) {
+				res.Trophies = append(res.Trophies, tr)
+				if len(res.Trophies) >= limit {
+					break
+				}
+			}
+		}
+	}
+	if catLow == "all" || catLow == "fog" || catLow == "fog-regions" {
+		for _, fg := range c.FogRegions {
+			if matchStr(fg.ID, fg.Hash, fg.Kind) {
+				res.FogRegions = append(res.FogRegions, fg)
+				if len(res.FogRegions) >= limit {
+					break
+				}
+			}
+		}
+	}
+	if catLow == "all" || catLow == "builds" || catLow == "vehicle-builds" {
+		for _, vb := range c.VehicleBuilds {
+			if matchStr(vb.ModelHash, vb.ModelName, vb.Label, vb.SpecHash) {
+				res.VehicleBuilds = append(res.VehicleBuilds, vb)
+				if len(res.VehicleBuilds) >= limit {
+					break
+				}
+			}
+		}
+	}
+	if catLow == "all" || catLow == "hashes" || catLow == "sections" || catLow == "items" || catLow == "stats" || catLow == "json_keys" || catLow == "slots" || catLow == "missions" || catLow == "collectibles" || catLow == "robberies" || catLow == "radio" || catLow == "natives" || catLow == "traffic" {
 		for _, list := range c.Hashes {
 			for _, h := range list {
 				if catLow != "all" && catLow != "hashes" && h.Category != catLow {
@@ -345,7 +445,7 @@ func (c *Catalog) Search(category, query string, limit int) SearchResult {
 	doneHashes:
 	}
 
-	res.Count = len(res.Hashes) + len(res.Vehicles) + len(res.Weapons) + len(res.Cheats) + len(res.Outfits) + len(res.Places) + len(res.Explorer)
+	res.Count = len(res.Hashes) + len(res.Vehicles) + len(res.VehicleBuilds) + len(res.Weapons) + len(res.Cheats) + len(res.Consumables) + len(res.Trophies) + len(res.FogRegions) + len(res.Garments) + len(res.Outfits) + len(res.Places) + len(res.Explorer)
 	return res
 }
 

@@ -21,7 +21,7 @@ import (
 	"gta6-save-cli/internal/jsav"
 )
 
-const version = "1.1.0"
+const version = "1.2.0"
 
 func usage(w io.Writer) {
 	fmt.Fprintf(w, `gta6lab v%s — Zero-dependency GTA VI CLI Save Editor (PS5 / Xbox / Victory / Whiplash JSAV & ASAV)
@@ -620,10 +620,29 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "error:", err)
 			return 1
 		}
+		tpVal := *tp
+		if tpVal != "" && !strings.Contains(tpVal, ",") {
+			if _, isPreset := gta6.TeleportPresets[strings.ToLower(strings.TrimSpace(tpVal))]; !isPreset {
+				// Look up any of the 2,825 Leonida POIs / named regions from the synced catalog!
+				if cat, err := catalog.Load(""); err == nil {
+					res := cat.Search("places", tpVal, 5)
+					for _, pl := range res.Places {
+						if pl.X != nil && pl.Y != nil {
+							z := 25.0
+							if pl.Z != nil {
+								z = *pl.Z
+							}
+							tpVal = fmt.Sprintf("%.3f,%.3f,%.3f", *pl.X, *pl.Y, z)
+							break
+						}
+					}
+				}
+			}
+		}
 		next, actions, err := gta6.EditWorld(raw, gta6.WorldEdit{
 			TimeStr:  *timeStr,
 			DateStr:  *dateStr,
-			Teleport: *tp,
+			Teleport: tpVal,
 			FogDonor: fogDonor,
 		})
 		if err != nil {
@@ -1033,7 +1052,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "catalog-sync":
 		fs := flag.NewFlagSet("catalog-sync", flag.ContinueOnError)
 		cacheDir := fs.String("cache", catalog.DefaultCacheDir(), "Local cache directory for synced catalog files")
-		sources := fs.String("sources", "all", "Comma-separated source IDs: all, hashdb, cheats61, xenoking, savegarage, vicehex, neontide, sixmics")
+		sources := fs.String("sources", "all", "Comma-separated: all (7 core sources ~10MB), full (adds 149MB 2.4M community shards), or specific IDs: hashdb,community,cheats61,xenoking,savegarage,vicehex,neontide,sixmics")
 		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
 			return code
 		}
@@ -1070,7 +1089,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "catalog-search":
 		fs := flag.NewFlagSet("catalog-search", flag.ContinueOnError)
 		cacheDir := fs.String("cache", catalog.DefaultCacheDir(), "Local cache directory")
-		catFilter := fs.String("category", "all", "Category: all, vehicles, weapons, cheats, outfits, places, explorer, sections, items, slots, stats, json_keys, missions, collectibles, robberies, radio")
+		catFilter := fs.String("category", "all", "Category: all, vehicles, builds, weapons, cheats, consumables, trophies, fog-regions, garments, outfits, places, explorer, sections, items, slots, stats, json_keys, missions, collectibles, robberies, radio, natives, traffic")
 		q := fs.String("q", "", "Substring query")
 		hashStr := fs.String("hash", "", "Exact hex/decimal hash to look up")
 		limit := fs.Int("limit", 50, "Maximum results per category")

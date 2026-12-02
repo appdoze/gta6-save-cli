@@ -84,18 +84,23 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 ### Unified 7-Source Catalog & Local REST API
 Sync and query **all 7 GTA VI community sources** (`six.mics.dev`, `NotHGM/gta6-hash-database`, `Eizovoid/GTA-VI-61-CheatCodes-Unlocker`, `xenoverse2saveeditor.fun`, `spk-c/ViceHex`, `NotHGM/save-garage`, `NeonTideVI/neon-tide`) locally — and automatically enrich `inspect --full`, `garage --list`, `blocks`, and `hash` with decoded names!
 ```powershell
-# Sync all 7 sources into ~/.gta6lab/catalog (verified by SHA-256 manifest)
+# Sync all 7 core sources (~12 MB) into ~/.gta6lab/catalog (add --sources full to also pull the 149 MB 2.42M community hash shards)
 .\bin\gta6lab.exe catalog-sync --sources all
+.\bin\gta6lab.exe catalog-sync --sources full
 .\bin\gta6lab.exe catalog-status
 
 # Search across all 7 sources from the CLI
 .\bin\gta6lab.exe catalog-search --category vehicles --q "tempesta"
+.\bin\gta6lab.exe catalog-search --category builds --q "carbon"
+.\bin\gta6lab.exe catalog-search --category garments --q "jacket"
+.\bin\gta6lab.exe catalog-search --category consumables
+.\bin\gta6lab.exe catalog-search --category trophies --q "vice"
+.\bin\gta6lab.exe catalog-search --category places --q "anchor"
 .\bin\gta6lab.exe catalog-search --category cheats --q "parachute"
-.\bin\gta6lab.exe catalog-search --category explorer --q "vice"
 .\bin\gta6lab.exe catalog-search --hash 0xd3f59a5e
 
 # Launch the localhost-only REST JSON API (http://127.0.0.1:7286)
 .\bin\gta6lab.exe api-serve --listen 127.0.0.1:7286 --save .\SARC0000
 ```
-REST endpoints: `/api/v1/health`, `/api/v1/sources`, `POST /api/v1/sync`, `/api/v1/hash/{hash}`, `/api/v1/joaat?name=...`, `/api/v1/search?q=&category=`, `/api/v1/sections`, `/api/v1/vehicles`, `/api/v1/weapons`, `/api/v1/cheats`, `/api/v1/outfits`, `/api/v1/places`, `/api/v1/explorer`, `/api/v1/save/inspect`, `/api/v1/save/doctor`, `/api/v1/save/blocks`, `/api/v1/save/garage`, `POST /api/v1/save/recipe`.
+REST endpoints: `/api/v1/health`, `/api/v1/sources`, `POST /api/v1/sync`, `/api/v1/hash/{hash}`, `/api/v1/joaat?name=...`, `/api/v1/search?q=&category=`, `/api/v1/sections`, `/api/v1/vehicles`, `/api/v1/vehicle-builds`, `/api/v1/weapons`, `/api/v1/cheats`, `/api/v1/consumables`, `/api/v1/trophies`, `/api/v1/fog-regions`, `/api/v1/garments`, `/api/v1/outfits`, `/api/v1/places`, `/api/v1/explorer`, `/api/v1/save/inspect`, `/api/v1/save/doctor`, `/api/v1/save/blocks`, `/api/v1/save/garage`, `POST /api/v1/save/recipe`.
 
