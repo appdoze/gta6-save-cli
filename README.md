@@ -1,0 +1,82 @@
+# gta6lab (`gta6-save-cli`)
+
+A **standalone, zero-dependency, pure-Go CLI save editor** built 100% for **Grand Theft Auto VI** (`JSAV` v3 & `ASAV` Layer-2 saves across PS5, Xbox Series, Victory, and Whiplash).
+
+## Design Principles
+- **Zero third-party dependencies:** 100% Go standard library (`go.mod` has zero `require` lines). Single native binary, instant startup.
+- **Byte-exact surgical `JSAV` v3 splicing:** Only modified JSON spans are touched; every untouched block stays verbatim, all downstream 20-byte binary index-table offsets are shifted cleanly, 16-byte zero padding is preserved, and the rebuilt file is self-verified before writing.
+- **Dry-run by default + atomic undo:** Every mutating command previews changes without touching disk unless `--apply` is passed. On `--apply`, an immutable `.orig.bak` plus a timestamped `.bak` snapshot are created automatically (`gta6lab undo --orig --apply` restores bit-for-bit).
+- **ZIP-direct editing:** Read and edit `SARC0000` / `memory.dat` directly inside decoded GarlicSaves ZIPs with `--zip-entry`.
+- **Zero embedded keys:** Never bundles copyrighted console or game decryption keys; Layer-2 `asav-decrypt` / `asav-encrypt` accept a user-supplied `--key-file`.
+
+## Build & Test
+```powershell
+go test -race -count=1 -cover ./...
+go build -o .\bin\gta6lab.exe .\cmd\gta6lab
+```
+
+## Quick Command Reference
+
+### Phase 1 — Inspect, Doctor, Diff, Hash Lookup & Undo
+```powershell
+# Full read-only summary (money, completion, clock, coords, vehicles+plates, tools, challenges, doctor)
+.\bin\gta6lab.exe inspect --file .\SARC0000 --full
+.\bin\gta6lab.exe inspect --file .\PPSA01547_Decrypted.zip --zip-entry sdimg_SAVEDATASARC0000/SARC0000 --full
+
+# Save Doctor diagnostics + surgical repairs (preview by default, add --apply to write)
+.\bin\gta6lab.exe doctor --file .\SARC0000
+.\bin\gta6lab.exe doctor --file .\SARC0000 --repair uids,health,money-caps --apply
+.\bin\gta6lab.exe doctor --file .\SARC0000 --repair remove-aircraft --apply
+
+# Semantic + block-level diff between two saves
+.\bin\gta6lab.exe diff --a .\SARC0006 --b .\SARC0000
+
+# JOAAT-32 hashing & MIT gta6-hash-database TSV streaming lookup
+.\bin\gta6lab.exe hash --joaat total_progress
+.\bin\gta6lab.exe hash --hash 0x5082e933
+.\bin\gta6lab.exe hash --db .\hashes.tsv --find "rhino"
+
+# Raw JSAV block listing & surgical JSON path read/edit (use single quotes around $0x... in PowerShell!)
+.\bin\gta6lab.exe blocks --file .\SARC0000 --find 0x029bbf82
+.\bin\gta6lab.exe raw-edit --file .\SARC0000 --block 0x029bbf82 --path '$0x2e4a1cda'
+.\bin\gta6lab.exe raw-edit --file .\SARC0000 --block 0x029bbf82 --path '$0x2e4a1cda' --set 9999 --apply
+
+# Backup snapshots & rollback
+.\bin\gta6lab.exe undo --file .\SARC0000 --list
+.\bin\gta6lab.exe undo --file .\SARC0000 --orig --apply
+```
+
+### Phase 2 — Money, Player, World & Cheats
+```powershell
+.\bin\gta6lab.exe money --file .\SARC0000 --lucia-cash 20000 --jason-cash 20000 --savings 2000000 --bank 999999999 --apply
+.\bin\gta6lab.exe money --file .\SARC0000 --max --apply
+.\bin\gta6lab.exe player --file .\SARC0000 --active jason --health 100 --armour 150 --relationship 100 --apply
+.\bin\gta6lab.exe world --file .\SARC0000 --time 18:30:00 --date 2026-12-02 --teleport vice-beach --apply
+.\bin\gta6lab.exe cheats --file .\SARC0000 --set cheats --apply
+```
+
+### Phase 3 — Armory, Tools & Wardrobe
+```powershell
+.\bin\gta6lab.exe armory --file .\SARC0000 --ammo-cap 999 --grant-tools --apply
+.\bin\gta6lab.exe wardrobe --file .\SARC0000
+```
+
+### Phase 4 — Garage, Custom Plates, Donor Export & Subsystem Transplant
+```powershell
+.\bin\gta6lab.exe garage --file .\SARC0000 --list
+.\bin\gta6lab.exe garage --file .\SARC0000 --set-plate-idx 30 --plate "GTA6LAB" --apply
+.\bin\gta6lab.exe garage --file .\SARC0000 --remove-aircraft --apply
+.\bin\gta6lab.exe garage --file .\SARC0000 --export-idx 30 --out .\rhino_donor.json
+
+# Transplant 100% map fog, challenges, or tools cleanly from a donor save into your personal save
+.\bin\gta6lab.exe transplant --from .\100pct_SARC0000 --to .\my_SARC0006 --subsystems fog,tools --apply
+```
+
+### Phase 5 — Completion, Declarative Recipes & Layer-2 `ASAV`
+```powershell
+.\bin\gta6lab.exe complete --file .\SARC0000 --overall 100 --story 100 --apply
+.\bin\gta6lab.exe recipe --file .\SARC0000 --recipe .\my_preset.json --apply
+.\bin\gta6lab.exe asav-inspect --file .\PPSA38500_saves_dec.zip --zip-entry PPSA38500/sdimg_SAVEDATASARC0006/SARC0006
+.\bin\gta6lab.exe asav-decrypt --file .\SARC0006.asav --key-file .\my_keys.json --out .\SARC0006.jsav
+.\bin\gta6lab.exe asav-encrypt --file .\SARC0006.jsav --template .\SARC0006.asav --key-file .\my_keys.json --out .\SARC0006_new.asav
+```

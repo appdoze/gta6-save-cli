@@ -1,0 +1,194 @@
+package gta6
+
+import (
+	"fmt"
+	"strings"
+
+	"gta6-save-cli/internal/jsav"
+)
+
+// PlayerEdit specifies optional player/character edits. Nil fields are untouched.
+type PlayerEdit struct {
+	ActiveCharacter string   // "lucia" or "jason"
+	Health          *float64 // 1..maxHealth
+	MaxHealth       *float64 // 100..200
+	VestArmour      *float64 // 0..150
+	Relationship    *int64   // 0..100
+	RelLevel        *int64   // 1..3
+	RelLocked       *bool
+}
+
+// EditPlayer surgically edits character, health, vest armour, and relationship fields.
+func EditPlayer(raw []byte, req PlayerEdit) ([]byte, []string, error) {
+	c, err := jsav.Parse(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	replacements := map[uint32][]byte{}
+	var actions []string
+
+	// 1. Active Ped block (0xe528fe31): active character, health, max health
+	if req.ActiveCharacter != "" || req.Health != nil || req.MaxHealth != nil {
+		blkBytes, ok := c.BlockBytes(BlockActivePed)
+		if !ok {
+			return nil, nil, fmt.Errorf("active ped block 0xe528fe31 missing")
+		}
+		ent, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockActivePed))
+		cur := blkBytes
+
+		if req.ActiveCharacter != "" {
+			var h uint32
+			switch strings.ToLower(strings.TrimSpace(req.ActiveCharacter)) {
+			case "lucia":
+				h = CharHashLucia
+			case "jason":
+				h = CharHashJason
+			default:
+				return nil, nil, fmt.Errorf("active character must be 'lucia' or 'jason' (got %q)", req.ActiveCharacter)
+			}
+			p := jsav.ExpandBlockPath(ent, cur, "$0x4e97df33")
+			cur, _, _, err = jsav.EditJSONPath(cur, p, fmt.Sprintf("%d", h), false)
+			if err != nil {
+				return nil, nil, err
+			}
+			actions = append(actions, fmt.Sprintf("active character -> %s (0x%08x)", strings.Title(strings.ToLower(req.ActiveCharacter)), h))
+		}
+		if req.MaxHealth != nil {
+			if *req.MaxHealth < 50 || *req.MaxHealth > 200 {
+				return nil, nil, fmt.Errorf("max health %.2f out of safe range 50..200", *req.MaxHealth)
+			}
+			p := jsav.ExpandBlockPath(ent, cur, "$0x4802abf7")
+			cur, _, _, err = jsav.EditJSONPath(cur, p, formatFloat6(*req.MaxHealth), false)
+			if err != nil {
+				return nil, nil, err
+			}
+			actions = append(actions, fmt.Sprintf("max health -> %.2f", *req.MaxHealth))
+		}
+		if req.Health != nil {
+			if *req.Health < 1 || *req.Health > 200 {
+				return nil, nil, fmt.Errorf("health %.2f out of safe range 1..200", *req.Health)
+			}
+			p := jsav.ExpandBlockPath(ent, cur, "$0x0834e1d0")
+			cur, _, _, err = jsav.EditJSONPath(cur, p, formatFloat6(*req.Health), false)
+			if err != nil {
+				return nil, nil, err
+			}
+			actions = append(actions, fmt.Sprintf("health -> %.2f", *req.Health))
+		}
+		replacements[BlockActivePed] = cur
+	}
+
+	// 2. Relationship block (0x22a87829)
+	if req.Relationship != nil || req.RelLevel != nil || req.RelLocked != nil {
+		blkBytes, ok := c.BlockBytes(BlockPlayer)
+		if !ok {
+			return nil, nil, fmt.Errorf("player/relationship block 0x22a87829 missing")
+		}
+		ent, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockPlayer))
+		cur := blkBytes
+		if req.Relationship != nil {
+			if *req.Relationship < 0 || *req.Relationship > 100 {
+				return nil, nil, fmt.Errorf("relationship %d out of range 0..100", *req.Relationship)
+			}
+			p := jsav.ExpandBlockPath(ent, cur, "$0xab1347a3")
+			cur, _, _, err = jsav.EditJSONPath(cur, p, fmt.Sprintf("%d", *req.Relationship), false)
+			if err != nil {
+				return nil, nil, err
+			}
+			actions = append(actions, fmt.Sprintf("relationship -> %d", *req.Relationship))
+		}
+		if req.RelLevel != nil {
+			if *req.RelLevel < 1 || *req.RelLevel > 3 {
+				return nil, nil, fmt.Errorf("relationship level %d out of range 1..3", *req.RelLevel)
+			}
+			p := jsav.ExpandBlockPath(ent, cur, "$0x650b110b")
+			cur, _, _, err = jsav.EditJSONPath(cur, p, fmt.Sprintf("%d", *req.RelLevel), false)
+			if err != nil {
+				return nil, nil, err
+			}
+			actions = append(actions, fmt.Sprintf("relationship level -> %d", *req.RelLevel))
+		}
+		if req.RelLocked != nil {
+			p := jsav.ExpandBlockPath(ent, cur, "$0x5a51aa09")
+			cur, _, _, err = jsav.EditJSONPath(cur, p, fmt.Sprintf("%t", *req.RelLocked), false)
+			if err != nil {
+				return nil, nil, err
+			}
+			actions = append(actions, fmt.Sprintf("relationship locked -> %t", *req.RelLocked))
+		}
+		replacements[BlockPlayer] = cur
+	}
+
+	// 3. Vest armour in Looks block (0x9653b39d): update every slot whose max_armour > 0
+	if req.VestArmour != nil {
+		if *req.VestArmour < 0 || *req.VestArmour > 150 {
+			return nil, nil, fmt.Errorf("vest armour %.2f out of safe range 0..150", *req.VestArmour)
+		}
+		blkBytes, ok := c.BlockBytes(BlockLooks)
+		if !ok {
+			return nil, nil, fmt.Errorf("looks block 0x9653b39d missing")
+		}
+		root, err := decodeRawJSONMap(blkBytes)
+		if err != nil {
+			return nil, nil, err
+		}
+		paths := findActiveArmourPaths(root)
+		if len(paths) == 0 {
+			actions = append(actions, "no worn vest armour slot found in 0x9653b39d (skipped)")
+		} else {
+			cur := blkBytes
+			for _, ap := range paths {
+				cur, _, _, err = jsav.EditJSONPath(cur, ap, formatFloat6(*req.VestArmour), false)
+				if err != nil {
+					return nil, nil, err
+				}
+			}
+			replacements[BlockLooks] = cur
+			actions = append(actions, fmt.Sprintf("worn vest armour -> %.2f (%d slot(s))", *req.VestArmour, len(paths)))
+		}
+	}
+
+	if len(replacements) == 0 {
+		return raw, actions, nil
+	}
+	rebuilt, err := c.ReplaceBlocks(replacements)
+	if err != nil {
+		return nil, nil, err
+	}
+	return rebuilt, actions, nil
+}
+
+func findActiveArmourPaths(root map[string]any) []string {
+	var paths []string
+	var walk func(node any, prefix string)
+	walk = func(node any, prefix string) {
+		switch t := node.(type) {
+		case map[string]any:
+			for k, v := range t {
+				next := k
+				if prefix != "" {
+					next = prefix + "." + k
+				}
+				if k == "$0x5e8a4ee1" {
+					if arr, ok := v.([]any); ok {
+						for i, elem := range arr {
+							if em, ok := elem.(map[string]any); ok {
+								if m, okM := asFloat64(em["$0x9f8e2fa0"]); okM && m > 0 {
+									paths = append(paths, fmt.Sprintf("%s.%d.$0x45b925e3", next, i))
+								}
+							}
+						}
+					}
+					continue
+				}
+				walk(v, next)
+			}
+		case []any:
+			for i, v := range t {
+				walk(v, fmt.Sprintf("%s.%d", prefix, i))
+			}
+		}
+	}
+	walk(root, "")
+	return paths
+}

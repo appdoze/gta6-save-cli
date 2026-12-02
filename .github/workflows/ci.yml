@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+          cache: false
+      - name: Verify zero third-party dependencies
+        shell: bash
+        run: |
+          if grep -q '^require' go.mod; then
+            echo "go.mod must have zero third-party dependencies"
+            exit 1
+          fi
+      - name: Run Go tests with race detector
+        run: go test -race -count=1 -cover ./...
+      - name: Build binary
+        run: go build -o ./bin/gta6lab ./cmd/gta6lab

@@ -1,0 +1,978 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+
+	"gta6-save-cli/internal/asav"
+	"gta6-save-cli/internal/gta6"
+	"gta6-save-cli/internal/joaat"
+	"gta6-save-cli/internal/jsav"
+)
+
+const version = "1.0.0"
+
+func usage(w io.Writer) {
+	fmt.Fprintf(w, `gta6lab v%s — Zero-dependency GTA VI CLI Save Editor (PS5 / Xbox / Victory / Whiplash JSAV & ASAV)
+
+Safety defaults:
+  - Every mutating command previews changes in DRY-RUN mode by default.
+  - Pass --apply to commit changes atomically with .orig.bak + timestamped .bak snapshots.
+  - Works directly on raw SARC0000/memory.dat files OR inside decoded ZIPs via --zip-entry.
+
+Commands:
+  Phase 1 — Diagnostics, Doctor, Semantic Diff, Hash Lookup & Undo:
+    gta6lab inspect     --file <save|zip> [--zip-entry <entry>] [--full]
+    gta6lab doctor      --file <save|zip> [--zip-entry <entry>] [--repair uids|health|money-caps|remove-aircraft|all] [--apply]
+    gta6lab diff        --a <save1> [--a-zip-entry <e>] --b <save2> [--b-zip-entry <e>]
+    gta6lab hash        [--joaat <name>] [--hash <0x...>] [--find <text>] [--db <hashes.tsv>] [--max 50]
+    gta6lab blocks      --file <save|zip> [--zip-entry <entry>] [--find <hash-or-text>]
+    gta6lab raw-edit    --file <save|zip> [--zip-entry <entry>] --block <hash|code:N|script:N> --path <dot.path> [--set <json>] [--create] [--apply]
+    gta6lab zip-list    --file <save.zip>
+    gta6lab undo        --file <save|zip> [--list | --orig] [--apply]
+
+  Phase 2 — Core Safe Editors (Money, Player, World, Cheats):
+    gta6lab money       --file <save|zip> [--zip-entry <entry>] [--lucia-cash N] [--jason-cash N] [--bank N] [--savings N] [--max] [--force-frozen] [--apply]
+    gta6lab player      --file <save|zip> [--zip-entry <entry>] [--active lucia|jason] [--health N] [--max-health N] [--armour N] [--relationship N] [--rel-level 1..3] [--rel-locked true|false] [--apply]
+    gta6lab world       --file <save|zip> [--zip-entry <entry>] [--time HH:MM:SS] [--date YYYY-MM-DD] [--teleport x,y,z|preset] [--fog-from <donor>] [--fog-from-zip-entry <e>] [--apply]
+    gta6lab cheats      --file <save|zip> [--zip-entry <entry>] [--set cheats|achievements|all|0x...] [--apply]
+
+  Phase 3 — Armory, Tools & Wardrobe:
+    gta6lab armory      --file <save|zip> [--zip-entry <entry>] [--ammo-cap 999] [--grant-tools] [--apply]
+    gta6lab wardrobe    --file <save|zip> [--zip-entry <entry>]
+
+  Phase 4 — Garage, Vehicles & Donor Transplant:
+    gta6lab garage      --file <save|zip> [--zip-entry <entry>] [--list | --set-plate-idx N --plate TEXT | --remove N,M | --remove-aircraft | --export-idx N --out car.json] [--apply]
+    gta6lab transplant  --from <donor> [--from-zip-entry <e>] --to <target> [--to-zip-entry <e>] --subsystems fog,challenges,tools,looks,clock,relationship [--apply]
+
+  Phase 5 — Completion, Declarative Recipes & Layer-2 ASAV:
+    gta6lab complete    --file <save|zip> [--zip-entry <entry>] [--overall 0..100] [--story 0..100] [--apply]
+    gta6lab recipe      --file <save|zip> [--zip-entry <entry>] --recipe <preset.json> [--apply]
+    gta6lab asav-inspect --file <asav|zip> [--zip-entry <entry>]
+    gta6lab asav-decrypt --file <asav|zip> [--zip-entry <entry>] --key-file <keys.json> --out <SARC.jsav> [--force]
+    gta6lab asav-encrypt --file <jsav|zip> [--zip-entry <entry>] --template <orig_asav> [--template-zip-entry <e>] --key-file <keys.json> --out <SARC.asav> [--force]
+`, version)
+}
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+type applyReport struct {
+	File        string   `json:"file"`
+	Actions     []string `json:"actions"`
+	OldSize     int      `json:"old_size"`
+	NewSize     int      `json:"new_size"`
+	Applied     bool     `json:"applied"`
+	BackupPath  string   `json:"backup_path,omitempty"`
+	SHA256      string   `json:"sha256,omitempty"`
+}
+
+func finishMutation(t jsav.Target, oldRaw, newRaw []byte, actions []string, apply bool, stdout, stderr io.Writer) int {
+	rep := applyReport{
+		File:    t.Display(),
+		Actions: actions,
+		OldSize: len(oldRaw),
+		NewSize: len(newRaw),
+		Applied: apply,
+	}
+	if rep.Actions == nil {
+		rep.Actions = []string{}
+	}
+	if apply {
+		bak, err := jsav.WriteTarget(t, newRaw)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		sum := sha256.Sum256(newRaw)
+		rep.BackupPath = bak
+		rep.SHA256 = hex.EncodeToString(sum[:])
+	}
+	printJSON(stdout, rep)
+	return 0
+}
+
+func printJSON(w io.Writer, v any) {
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(v)
+}
+
+func parseFlags(fs *flag.FlagSet, args []string, stdout, stderr io.Writer) (int, bool) {
+	fs.SetOutput(io.Discard)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fs.SetOutput(stdout)
+			fs.Usage()
+			return 0, true
+		}
+		fmt.Fprintln(stderr, "error:", err)
+		return 1, true
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "error: unexpected positional argument(s): %v\n", fs.Args())
+		return 1, true
+	}
+	return 0, false
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		usage(stdout)
+		return 0
+	}
+	if args[0] == "-v" || args[0] == "--version" || args[0] == "version" {
+		fmt.Fprintf(stdout, "gta6lab v%s\n", version)
+		return 0
+	}
+
+	sub := args[0]
+	subArgs := args[1:]
+
+	switch sub {
+	case "inspect":
+		fs := flag.NewFlagSet("inspect", flag.ContinueOnError)
+		file := fs.String("file", "", "Path to decoded GTA VI JSAV save or ZIP")
+		ze := fs.String("zip-entry", "", "Optional entry inside ZIP")
+		full := fs.Bool("full", false, "Include full vehicle list (with plates) and unlockable tools")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		if *file == "" {
+			fmt.Fprintln(stderr, "error: --file is required")
+			return 1
+		}
+		t := jsav.Target{File: *file, ZipEntry: *ze}
+		raw, err := jsav.ReadTarget(t)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		rep, err := gta6.Inspect(raw, t.Display(), *full)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		printJSON(stdout, rep)
+		return 0
+
+	case "doctor":
+		fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+		file := fs.String("file", "", "Path to decoded GTA VI JSAV save or ZIP")
+		ze := fs.String("zip-entry", "", "Optional entry inside ZIP")
+		repair := fs.String("repair", "", "Comma-separated repairs: uids,health,money-caps,remove-aircraft,all")
+		apply := fs.Bool("apply", false, "Commit repairs (default: dry-run preview)")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		if *file == "" {
+			fmt.Fprintln(stderr, "error: --file is required")
+			return 1
+		}
+		t := jsav.Target{File: *file, ZipEntry: *ze}
+		raw, err := jsav.ReadTarget(t)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		before, err := gta6.RunDoctor(raw)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		if *repair == "" {
+			printJSON(stdout, before)
+			return 0
+		}
+		fixed, actions, err := gta6.Repair(raw, []string{*repair})
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		after, err := gta6.RunDoctor(fixed)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		res := gta6.RepairResult{
+			File:         t.Display(),
+			Requested:    strings.Split(*repair, ","),
+			Actions:      actions,
+			BeforeIssues: len(before.Issues),
+			AfterIssues:  len(after.Issues),
+			Applied:      *apply,
+			AfterReport:  after,
+		}
+		if *apply {
+			bak, err := jsav.WriteTarget(t, fixed)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			res.BackupPath = bak
+		}
+		printJSON(stdout, res)
+		return 0
+
+	case "diff":
+		fs := flag.NewFlagSet("diff", flag.ContinueOnError)
+		aFile := fs.String("a", "", "First save file or ZIP")
+		aZE := fs.String("a-zip-entry", "", "Optional ZIP entry for --a")
+		bFile := fs.String("b", "", "Second save file or ZIP")
+		bZE := fs.String("b-zip-entry", "", "Optional ZIP entry for --b")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		if *aFile == "" || *bFile == "" {
+			fmt.Fprintln(stderr, "error: --a and --b are required")
+			return 1
+		}
+		tA := jsav.Target{File: *aFile, ZipEntry: *aZE}
+		tB := jsav.Target{File: *bFile, ZipEntry: *bZE}
+		rawA, err := jsav.ReadTarget(tA)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		rawB, err := jsav.ReadTarget(tB)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		rep, err := gta6.Diff(rawA, rawB, tA.Display(), tB.Display())
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		printJSON(stdout, rep)
+		return 0
+
+	case "hash":
+		fs := flag.NewFlagSet("hash", flag.ContinueOnError)
+		joaatIn := fs.String("joaat", "", "Compute Rockstar JOAAT-32 hash for a string")
+		hashIn := fs.String("hash", "", "Look up a hex/decimal hash in --db or built-in tables")
+		findIn := fs.String("find", "", "Substring search inside --db TSV")
+		dbPath := fs.String("db", "", "Optional path to TSV hash database (e.g. MIT gta6-hash-database)")
+		maxHits := fs.Int("max", 50, "Max matches to return")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		if *joaatIn != "" {
+			h := joaat.Hash(*joaatIn)
+			printJSON(stdout, map[string]any{
+				"input":    *joaatIn,
+				"hex":      joaat.FormatHex(h),
+				"json_key": "$" + joaat.FormatHex(h),
+				"u32":      h,
+				"i32":      int32(h),
+			})
+			return 0
+		}
+		var wantH *uint32
+		if *hashIn != "" {
+			h, err := joaat.ParseHash(*hashIn)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			wantH = &h
+		}
+		if *dbPath != "" {
+			hits, err := joaat.LookupTSV(*dbPath, wantH, *findIn, *maxHits)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			printJSON(stdout, hits)
+			return 0
+		}
+		if wantH != nil {
+			out := map[string]any{
+				"hex": joaat.FormatHex(*wantH),
+				"u32": *wantH,
+				"i32": int32(*wantH),
+			}
+			if vName, ok := gta6.KnownVehicleNames[*wantH]; ok {
+				out["vehicle_name"] = vName
+				out["aircraft_risk"] = gta6.RiskyAircraftModels[*wantH]
+			}
+			for _, kt := range gta6.KnownTools {
+				if kt.Hash == *wantH {
+					out["tool_name"] = kt.Name
+				}
+			}
+			printJSON(stdout, out)
+			return 0
+		}
+		fmt.Fprintln(stderr, "error: specify --joaat <name>, --hash <0x...>, or --db <tsv> --find <text>")
+		return 1
+
+	case "blocks":
+		fs := flag.NewFlagSet("blocks", flag.ContinueOnError)
+		file := fs.String("file", "", "Path to JSAV save or ZIP")
+		ze := fs.String("zip-entry", "", "Optional ZIP entry")
+		find := fs.String("find", "", "Optional substring/hash filter")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		if *file == "" {
+			fmt.Fprintln(stderr, "error: --file is required")
+			return 1
+		}
+		t := jsav.Target{File: *file, ZipEntry: *ze}
+		raw, err := jsav.ReadTarget(t)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		rep, err := jsav.InspectBytes(raw, t.Display(), *find)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		printJSON(stdout, rep)
+		return 0
+
+	case "raw-edit":
+		fs := flag.NewFlagSet("raw-edit", flag.ContinueOnError)
+		file := fs.String("file", "", "Path to JSAV save or ZIP")
+		ze := fs.String("zip-entry", "", "Optional ZIP entry")
+		blk := fs.String("block", "", "Block hash (0x...), code:N, script:N, or index")
+		dotPath := fs.String("path", "", "Dot-separated JSON path inside block")
+		setVal := fs.String("set", "", "Optional JSON literal to write (omit to read)")
+		create := fs.Bool("create", false, "Allow creating missing leaf key")
+		apply := fs.Bool("apply", false, "Commit changes (default: dry-run)")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		if *file == "" || *blk == "" {
+			fmt.Fprintln(stderr, "error: --file and --block are required")
+			return 1
+		}
+		setGiven := false
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "set" {
+				setGiven = true
+			}
+		})
+		t := jsav.Target{File: *file, ZipEntry: *ze}
+		if !setGiven {
+			val, err := jsav.GetBlock(t, *blk, *dotPath)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			fmt.Fprintln(stdout, val)
+			return 0
+		}
+		res, err := jsav.EditBlock(t, *blk, *dotPath, *setVal, *create, *apply)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		printJSON(stdout, res)
+		return 0
+
+	case "zip-list":
+		fs := flag.NewFlagSet("zip-list", flag.ContinueOnError)
+		file := fs.String("file", "", "Path to ZIP archive")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		if *file == "" {
+			fmt.Fprintln(stderr, "error: --file is required")
+			return 1
+		}
+		entries, err := jsav.ListZipEntries(*file)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		printJSON(stdout, entries)
+		return 0
+
+	case "undo":
+		fs := flag.NewFlagSet("undo", flag.ContinueOnError)
+		file := fs.String("file", "", "Path to save file or ZIP")
+		listOnly := fs.Bool("list", false, "List .bak snapshots")
+		orig := fs.Bool("orig", false, "Restore .orig.bak instead of newest .bak")
+		apply := fs.Bool("apply", false, "Commit rollback (default: dry-run)")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		if *file == "" {
+			fmt.Fprintln(stderr, "error: --file is required")
+			return 1
+		}
+		if *listOnly {
+			baks, err := jsav.ListBackups(*file)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			printJSON(stdout, baks)
+			return 0
+		}
+		chosen, safetyBak, err := jsav.RestoreBackup(*file, *orig, *apply)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		printJSON(stdout, map[string]any{
+			"file":          *file,
+			"restore_from":  chosen.Path,
+			"restore_orig":  chosen.IsOrig,
+			"applied":       *apply,
+			"safety_backup": safetyBak,
+		})
+		return 0
+
+	case "money":
+		fs := flag.NewFlagSet("money", flag.ContinueOnError)
+		file := fs.String("file", "", "Path to JSAV save or ZIP")
+		ze := fs.String("zip-entry", "", "Optional ZIP entry")
+		lucia := fs.Int64("lucia-cash", -1, "Set Lucia pocket cash (0..20000)")
+		jason := fs.Int64("jason-cash", -1, "Set Jason pocket cash (0..20000)")
+		bank := fs.Int64("bank", -1, "Set checking/bank balance (0..999999999)")
+		savings := fs.Int64("savings", -1, "Set Family Savings (0..2000000)")
+		maxAll := fs.Bool("max", false, "Fill all existing money boxes to safe caps")
+		forceFrozen := fs.Bool("force-frozen", false, "Override early-story frozen bank account guard")
+		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		if *file == "" {
+			fmt.Fprintln(stderr, "error: --file is required")
+			return 1
+		}
+		req := gta6.MoneyEdit{MaxAll: *maxAll, ForceFrozen: *forceFrozen}
+		if *lucia >= 0 {
+			req.LuciaCash = lucia
+		}
+		if *jason >= 0 {
+			req.JasonCash = jason
+		}
+		if *bank >= 0 {
+			req.Bank = bank
+		}
+		if *savings >= 0 {
+			req.FamilySavings = savings
+		}
+		t := jsav.Target{File: *file, ZipEntry: *ze}
+		raw, err := jsav.ReadTarget(t)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		next, actions, err := gta6.EditMoney(raw, req)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		return finishMutation(t, raw, next, actions, *apply, stdout, stderr)
+
+	case "player":
+		fs := flag.NewFlagSet("player", flag.ContinueOnError)
+		file := fs.String("file", "", "Path to JSAV save or ZIP")
+		ze := fs.String("zip-entry", "", "Optional ZIP entry")
+		active := fs.String("active", "", "Set active character: lucia or jason")
+		hp := fs.Float64("health", -1, "Set current health (1..200)")
+		maxHP := fs.Float64("max-health", -1, "Set max health (50..200)")
+		arm := fs.Float64("armour", -1, "Set worn vest armour (0..150)")
+		rel := fs.Int64("relationship", -1, "Set relationship score (0..100)")
+		relLvl := fs.Int64("rel-level", -1, "Set relationship level (1..3)")
+		relLock := fs.String("rel-locked", "", "Set relationship locked: true or false")
+		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		if *file == "" {
+			fmt.Fprintln(stderr, "error: --file is required")
+			return 1
+		}
+		req := gta6.PlayerEdit{ActiveCharacter: *active}
+		if *hp >= 0 {
+			req.Health = hp
+		}
+		if *maxHP >= 0 {
+			req.MaxHealth = maxHP
+		}
+		if *arm >= 0 {
+			req.VestArmour = arm
+		}
+		if *rel >= 0 {
+			req.Relationship = rel
+		}
+		if *relLvl >= 0 {
+			req.RelLevel = relLvl
+		}
+		if *relLock != "" {
+			b, err := strconv.ParseBool(*relLock)
+			if err != nil {
+				fmt.Fprintln(stderr, "error: --rel-locked must be true or false")
+				return 1
+			}
+			req.RelLocked = &b
+		}
+		t := jsav.Target{File: *file, ZipEntry: *ze}
+		raw, err := jsav.ReadTarget(t)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		next, actions, err := gta6.EditPlayer(raw, req)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		return finishMutation(t, raw, next, actions, *apply, stdout, stderr)
+
+	case "world":
+		fs := flag.NewFlagSet("world", flag.ContinueOnError)
+		file := fs.String("file", "", "Path to JSAV save or ZIP")
+		ze := fs.String("zip-entry", "", "Optional ZIP entry")
+		timeStr := fs.String("time", "", "Set world clock HH:MM[:SS]")
+		dateStr := fs.String("date", "", "Set world date YYYY-MM-DD")
+		tp := fs.String("teleport", "", "Teleport to 'x,y,z' or preset (vice-beach, ocean-drive, leonida-key, downtown)")
+		fogFrom := fs.String("fog-from", "", "Optional donor save/ZIP whose Fog of War block will be copied")
+		fogFromZE := fs.String("fog-from-zip-entry", "", "Optional ZIP entry for --fog-from")
+		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		if *file == "" {
+			fmt.Fprintln(stderr, "error: --file is required")
+			return 1
+		}
+		var fogDonor []byte
+		if *fogFrom != "" {
+			var err error
+			fogDonor, err = jsav.ReadTarget(jsav.Target{File: *fogFrom, ZipEntry: *fogFromZE})
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+		}
+		t := jsav.Target{File: *file, ZipEntry: *ze}
+		raw, err := jsav.ReadTarget(t)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		next, actions, err := gta6.EditWorld(raw, gta6.WorldEdit{
+			TimeStr:  *timeStr,
+			DateStr:  *dateStr,
+			Teleport: *tp,
+			FogDonor: fogDonor,
+		})
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		return finishMutation(t, raw, next, actions, *apply, stdout, stderr)
+
+	case "cheats":
+		fs := flag.NewFlagSet("cheats", flag.ContinueOnError)
+		file := fs.String("file", "", "Path to JSAV save or ZIP")
+		ze := fs.String("zip-entry", "", "Optional ZIP entry")
+		setID := fs.String("set", "cheats", "Challenge set(s) to unlock: cheats, achievements, all, or 0x...")
+		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		if *file == "" {
+			fmt.Fprintln(stderr, "error: --file is required")
+			return 1
+		}
+		t := jsav.Target{File: *file, ZipEntry: *ze}
+		raw, err := jsav.ReadTarget(t)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		next, actions, err := gta6.UnlockChallengeSet(raw, strings.Split(*setID, ","))
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		return finishMutation(t, raw, next, actions, *apply, stdout, stderr)
+
+	case "armory":
+		fs := flag.NewFlagSet("armory", flag.ContinueOnError)
+		file := fs.String("file", "", "Path to JSAV save or ZIP")
+		ze := fs.String("zip-entry", "", "Optional ZIP entry")
+		ammoCap := fs.Int64("ammo-cap", 0, "Refill existing ammo rows up to this safe cap (1..999)")
+		grantTools := fs.Bool("grant-tools", false, "Grant all 11 known unlockable tools in 0x7f587594")
+		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		if *file == "" {
+			fmt.Fprintln(stderr, "error: --file is required")
+			return 1
+		}
+		t := jsav.Target{File: *file, ZipEntry: *ze}
+		raw, err := jsav.ReadTarget(t)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		next, actions, err := gta6.EditArmory(raw, gta6.ArmoryEdit{
+			RefillAmmoCap: *ammoCap,
+			GrantAllTools: *grantTools,
+		})
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		return finishMutation(t, raw, next, actions, *apply, stdout, stderr)
+
+	case "wardrobe":
+		fs := flag.NewFlagSet("wardrobe", flag.ContinueOnError)
+		file := fs.String("file", "", "Path to JSAV save or ZIP")
+		ze := fs.String("zip-entry", "", "Optional ZIP entry")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		if *file == "" {
+			fmt.Fprintln(stderr, "error: --file is required")
+			return 1
+		}
+		t := jsav.Target{File: *file, ZipEntry: *ze}
+		raw, err := jsav.ReadTarget(t)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		rep, err := gta6.InspectWardrobe(raw, t.Display())
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		printJSON(stdout, rep)
+		return 0
+
+	case "garage":
+		fs := flag.NewFlagSet("garage", flag.ContinueOnError)
+		file := fs.String("file", "", "Path to JSAV save or ZIP")
+		ze := fs.String("zip-entry", "", "Optional ZIP entry")
+		list := fs.Bool("list", false, "List all garage vehicles with plates & risk flags")
+		plateIdx := fs.Int("set-plate-idx", -1, "Vehicle index whose custom plate to edit")
+		plateText := fs.String("plate", "", "New 1..8 char ASCII license plate")
+		removeStr := fs.String("remove", "", "Comma-separated vehicle indices to remove from garage")
+		removeAir := fs.Bool("remove-aircraft", false, "Remove risky aircraft models from garage slots")
+		exportIdx := fs.Int("export-idx", -1, "Export one vehicle donor JSON by index")
+		outPath := fs.String("out", "", "Output JSON path for --export-idx (omit to print to stdout)")
+		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		if *file == "" {
+			fmt.Fprintln(stderr, "error: --file is required")
+			return 1
+		}
+		t := jsav.Target{File: *file, ZipEntry: *ze}
+		raw, err := jsav.ReadTarget(t)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		if *exportIdx >= 0 {
+			donor, err := gta6.ExportVehicleDonor(raw, *exportIdx)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			b, _ := json.MarshalIndent(donor, "", "  ")
+			if *outPath != "" {
+				if err := jsav.AtomicWrite(*outPath, append(b, '\n')); err != nil {
+					fmt.Fprintln(stderr, "error:", err)
+					return 1
+				}
+				fmt.Fprintf(stdout, "exported vehicle #%d (%s) to %s\n", *exportIdx, donor.Name, *outPath)
+				return 0
+			}
+			fmt.Fprintln(stdout, string(b))
+			return 0
+		}
+		if *plateIdx >= 0 {
+			next, msg, err := gta6.SetVehiclePlate(raw, *plateIdx, *plateText)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			return finishMutation(t, raw, next, []string{msg}, *apply, stdout, stderr)
+		}
+		if *removeAir {
+			next, removed, err := gta6.RemoveAircraftVehicles(raw)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			return finishMutation(t, raw, next, removed, *apply, stdout, stderr)
+		}
+		if *removeStr != "" {
+			var idxs []int
+			for _, p := range strings.Split(*removeStr, ",") {
+				n, err := strconv.Atoi(strings.TrimSpace(p))
+				if err != nil {
+					fmt.Fprintf(stderr, "error: invalid index %q\n", p)
+					return 1
+				}
+				idxs = append(idxs, n)
+			}
+			next, removed, err := gta6.RemoveVehicles(raw, idxs)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			return finishMutation(t, raw, next, removed, *apply, stdout, stderr)
+		}
+		_ = list
+		vehs, err := gta6.ListGarage(raw)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		printJSON(stdout, vehs)
+		return 0
+
+	case "transplant":
+		fs := flag.NewFlagSet("transplant", flag.ContinueOnError)
+		fromFile := fs.String("from", "", "Donor JSAV save or ZIP")
+		fromZE := fs.String("from-zip-entry", "", "Optional ZIP entry for --from")
+		toFile := fs.String("to", "", "Target JSAV save or ZIP")
+		toZE := fs.String("to-zip-entry", "", "Optional ZIP entry for --to")
+		subs := fs.String("subsystems", "", "Comma-separated: fog,challenges,tools,looks,clock,relationship")
+		apply := fs.Bool("apply", false, "Commit transplant (default: dry-run)")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		if *fromFile == "" || *toFile == "" || *subs == "" {
+			fmt.Fprintln(stderr, "error: --from, --to, and --subsystems are required")
+			return 1
+		}
+		donorRaw, err := jsav.ReadTarget(jsav.Target{File: *fromFile, ZipEntry: *fromZE})
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		tTo := jsav.Target{File: *toFile, ZipEntry: *toZE}
+		targetRaw, err := jsav.ReadTarget(tTo)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		next, actions, err := gta6.Transplant(donorRaw, targetRaw, []string{*subs})
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		return finishMutation(tTo, targetRaw, next, actions, *apply, stdout, stderr)
+
+	case "complete":
+		fs := flag.NewFlagSet("complete", flag.ContinueOnError)
+		file := fs.String("file", "", "Path to JSAV save or ZIP")
+		ze := fs.String("zip-entry", "", "Optional ZIP entry")
+		overall := fs.Float64("overall", -1, "Set 100% COMPLETION float (0..100)")
+		story := fs.Float64("story", -1, "Set STORY COMPLETION float (0..100)")
+		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		if *file == "" {
+			fmt.Fprintln(stderr, "error: --file is required")
+			return 1
+		}
+		req := gta6.CompletionEdit{}
+		if *overall >= 0 {
+			req.OverallPercent = overall
+		}
+		if *story >= 0 {
+			req.StoryPercent = story
+		}
+		t := jsav.Target{File: *file, ZipEntry: *ze}
+		raw, err := jsav.ReadTarget(t)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		next, actions, err := gta6.EditCompletion(raw, req)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		return finishMutation(t, raw, next, actions, *apply, stdout, stderr)
+
+	case "recipe":
+		fs := flag.NewFlagSet("recipe", flag.ContinueOnError)
+		file := fs.String("file", "", "Path to JSAV save or ZIP")
+		ze := fs.String("zip-entry", "", "Optional ZIP entry")
+		recipePath := fs.String("recipe", "", "Path to JSON edit recipe")
+		apply := fs.Bool("apply", false, "Commit recipe edits (default: dry-run)")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		if *file == "" || *recipePath == "" {
+			fmt.Fprintln(stderr, "error: --file and --recipe are required")
+			return 1
+		}
+		rec, err := gta6.LoadRecipe(*recipePath)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		t := jsav.Target{File: *file, ZipEntry: *ze}
+		raw, err := jsav.ReadTarget(t)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		next, actions, err := gta6.ApplyRecipe(raw, rec)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		return finishMutation(t, raw, next, actions, *apply, stdout, stderr)
+
+	case "asav-inspect":
+		fs := flag.NewFlagSet("asav-inspect", flag.ContinueOnError)
+		file := fs.String("file", "", "Path to ASAV save or ZIP")
+		ze := fs.String("zip-entry", "", "Optional ZIP entry")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		if *file == "" {
+			fmt.Fprintln(stderr, "error: --file is required")
+			return 1
+		}
+		t := jsav.Target{File: *file, ZipEntry: *ze}
+		raw, err := jsav.ReadTarget(t)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		info, err := asav.Inspect(raw)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		info.File = t.Display()
+		printJSON(stdout, info)
+		return 0
+
+	case "asav-decrypt":
+		fs := flag.NewFlagSet("asav-decrypt", flag.ContinueOnError)
+		file := fs.String("file", "", "Path to ASAV save or ZIP")
+		ze := fs.String("zip-entry", "", "Optional ZIP entry")
+		keyFile := fs.String("key-file", "", "Path to user-supplied Layer-2 keys.json or key file")
+		outPath := fs.String("out", "", "Destination path for decoded JSAV file")
+		force := fs.Bool("force", false, "Overwrite --out if it already exists")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		if *file == "" || *keyFile == "" || *outPath == "" {
+			fmt.Fprintln(stderr, "error: --file, --key-file, and --out are required")
+			return 1
+		}
+		if !*force {
+			if _, err := os.Stat(*outPath); err == nil {
+				fmt.Fprintf(stderr, "error: %q already exists (pass --force to overwrite)\n", *outPath)
+				return 1
+			}
+		}
+		keys, err := asav.LoadKeyFile(*keyFile)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		raw, err := jsav.ReadTarget(jsav.Target{File: *file, ZipEntry: *ze})
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		plain, info, err := asav.Decrypt(raw, keys)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		if err := jsav.AtomicWrite(*outPath, plain); err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		printJSON(stdout, map[string]any{
+			"out":        *outPath,
+			"size_bytes": len(plain),
+			"title":      info.Title,
+			"slot":       info.Slot,
+		})
+		return 0
+
+	case "asav-encrypt":
+		fs := flag.NewFlagSet("asav-encrypt", flag.ContinueOnError)
+		file := fs.String("file", "", "Path to edited JSAV save or ZIP")
+		ze := fs.String("zip-entry", "", "Optional ZIP entry")
+		tpl := fs.String("template", "", "Original ASAV file (or ZIP) supplying the header template")
+		tplZE := fs.String("template-zip-entry", "", "Optional ZIP entry for --template")
+		keyFile := fs.String("key-file", "", "Path to user-supplied Layer-2 keys.json or key file")
+		outPath := fs.String("out", "", "Destination path for re-encrypted ASAV file")
+		force := fs.Bool("force", false, "Overwrite --out if it already exists")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		if *file == "" || *tpl == "" || *keyFile == "" || *outPath == "" {
+			fmt.Fprintln(stderr, "error: --file, --template, --key-file, and --out are required")
+			return 1
+		}
+		if !*force {
+			if _, err := os.Stat(*outPath); err == nil {
+				fmt.Fprintf(stderr, "error: %q already exists (pass --force to overwrite)\n", *outPath)
+				return 1
+			}
+		}
+		keys, err := asav.LoadKeyFile(*keyFile)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		jsavRaw, err := jsav.ReadTarget(jsav.Target{File: *file, ZipEntry: *ze})
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		tplRaw, err := jsav.ReadTarget(jsav.Target{File: *tpl, ZipEntry: *tplZE})
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		enc, err := asav.Encrypt(jsavRaw, tplRaw, keys)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		if err := jsav.AtomicWrite(*outPath, enc); err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		printJSON(stdout, map[string]any{
+			"out":        *outPath,
+			"size_bytes": len(enc),
+		})
+		return 0
+
+	default:
+		fmt.Fprintf(stderr, "error: unknown command %q\n\n", sub)
+		usage(stderr)
+		return 1
+	}
+}
