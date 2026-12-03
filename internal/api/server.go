@@ -2,11 +2,14 @@ package api
 
 import (
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,17 +23,20 @@ import (
 
 // Config configures the local gta6lab REST API server.
 type Config struct {
-	CacheDir    string
-	DefaultSave jsav.Target
-	Sources     []catalog.SourceDef
-	HTTPClient  *http.Client
+	CacheDir     string
+	DefaultSave  jsav.Target
+	Sources      []catalog.SourceDef
+	HTTPClient   *http.Client
+	AuthToken    string // when non-empty, required via Authorization: Bearer or X-GTA6Lab-Token on POST endpoints
+	AllowAnyPath bool   // if false and DefaultSave is set, ?file= cannot override to a different file path
 }
 
 // Server serves the unified 7-source GTA VI catalog + save inspection/edit JSON API.
 type Server struct {
-	cfg Config
-	mu  sync.RWMutex
-	cat *catalog.Catalog
+	cfg    Config
+	mu     sync.RWMutex
+	saveMu sync.Mutex // serializes read-modify-write save mutations so concurrent edits never race
+	cat    *catalog.Catalog
 }
 
 // NewServer initializes a Server and loads any already-cached catalog data from cfg.CacheDir.
@@ -99,17 +105,50 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/save/reveal-map", s.handleSaveRevealMap)
 	mux.HandleFunc("/api/v1/save/consumables", s.handleSaveConsumables)
 	mux.HandleFunc("/api/v1/save/add-car", s.handleSaveAddCar)
-	return withCORS(mux)
+	return s.withSecurity(mux)
 }
 
-func withCORS(next http.Handler) http.Handler {
+func isLoopbackOrigin(origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func (s *Server) withSecurity(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin != "" {
+			if !isLoopbackOrigin(origin) {
+				writeErr(w, http.StatusForbidden, "cross-origin requests from non-loopback origins are forbidden")
+				return
+			}
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-GTA6Lab-Token")
+		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
+		}
+		if r.Method == http.MethodPost && s.cfg.AuthToken != "" {
+			got := strings.TrimSpace(r.Header.Get("X-GTA6Lab-Token"))
+			if got == "" {
+				if auth := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(strings.ToLower(auth), "bearer ") {
+					got = strings.TrimSpace(auth[7:])
+				}
+			}
+			if subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.AuthToken)) != 1 {
+				writeErr(w, http.StatusUnauthorized, "missing or invalid API token (pass Authorization: Bearer <token> or X-GTA6Lab-Token)")
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -462,6 +501,13 @@ func (s *Server) resolveTarget(r *http.Request) (jsav.Target, error) {
 	f := r.URL.Query().Get("file")
 	ze := r.URL.Query().Get("zip_entry")
 	if f != "" {
+		if s.cfg.DefaultSave.File != "" && !s.cfg.AllowAnyPath {
+			cleanReq, err1 := filepath.Abs(f)
+			cleanDef, err2 := filepath.Abs(s.cfg.DefaultSave.File)
+			if err1 != nil || err2 != nil || !strings.EqualFold(cleanReq, cleanDef) {
+				return jsav.Target{}, fmt.Errorf("file override blocked while --save is locked (pass --allow-any-path to permit arbitrary paths)")
+			}
+		}
 		return jsav.Target{File: f, ZipEntry: ze}, nil
 	}
 	if s.cfg.DefaultSave.File != "" {
@@ -606,10 +652,14 @@ func (s *Server) handleSaveRecipe(w http.ResponseWriter, r *http.Request) {
 		Recipe gta6.Recipe `json:"recipe"`
 		Apply  bool        `json:"apply"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("invalid JSON body: %v", err))
 		return
 	}
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	raw, err := jsav.ReadTarget(t)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -706,6 +756,8 @@ func (s *Server) handleSavePreset(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	raw, err := jsav.ReadTarget(t)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -738,6 +790,8 @@ func (s *Server) handleSaveRevealMap(w http.ResponseWriter, r *http.Request) {
 		Apply bool `json:"apply"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	raw, err := jsav.ReadTarget(t)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -765,6 +819,8 @@ func (s *Server) handleSaveConsumables(w http.ResponseWriter, r *http.Request) {
 		Apply bool `json:"apply"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	raw, err := jsav.ReadTarget(t)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -821,18 +877,22 @@ func (s *Server) handleSaveAddCar(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, fmt.Sprintf("no stock vehicle build matching %q", body.Query))
 		return
 	}
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	raw, err := jsav.ReadTarget(t)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	specH, _ := joaat.ParseHash(chosen.SpecHash)
+	itemH, _ := joaat.ParseHash(chosen.ItemHash)
 	name := chosen.Label
 	if name == "" {
 		name = chosen.ModelName
 	}
 	next, msg, err := gta6.AddStockVehicle(raw, gta6.StockVehicleInput{
 		ModelHash: chosen.ModelU32,
+		ItemHash:  itemH,
 		Name:      name,
 		SpecHash:  specH,
 		Aircraft:  chosen.Aircraft,

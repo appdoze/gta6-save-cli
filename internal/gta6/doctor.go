@@ -7,6 +7,8 @@ import (
 	"gta6-save-cli/internal/jsav"
 )
 
+var inventoryTableKeys = []string{"$0xfc8f2620", "$0x6ebbccb1", "$0xc500ddf4", "$0x9098d12e", "$0x1085013f"}
+
 // DoctorIssue represents one structural or cross-block finding from Save Doctor.
 type DoctorIssue struct {
 	ID         string `json:"id"`
@@ -56,6 +58,13 @@ func RunDoctorParsed(c *jsav.Container) DoctorReport {
 			Message:  fmt.Sprintf("JSAV file size %d is not 16-byte aligned", len(c.Raw)),
 		})
 	}
+	if c.Aligned16 && len(c.Raw) == c.JSONEnd {
+		rep.Issues = append(rep.Issues, DoctorIssue{
+			ID:       "missing_nul_tail",
+			Severity: "error",
+			Message:  "JSAV file has zero trailing NUL padding bytes after JSON body",
+		})
+	}
 	for _, req := range []struct {
 		h    uint32
 		name string
@@ -73,7 +82,7 @@ func RunDoctorParsed(c *jsav.Container) DoctorReport {
 		}
 	}
 
-	// Check inventory: duplicate UIDs, garage count > 40, aircraft in garage, over-cap cash
+	// Check inventory: duplicate UIDs, garage count > 40, aircraft in garage, over-cap cash, table/index/parent integrity
 	if inv, ok, err := c.DecodeBlock(BlockInventory); err == nil && ok && inv != nil {
 		dups := findDuplicateInventoryUIDs(inv)
 		if len(dups) > 0 {
@@ -81,7 +90,7 @@ func RunDoctorParsed(c *jsav.Container) DoctorReport {
 			rep.Issues = append(rep.Issues, DoctorIssue{
 				ID:         "duplicate_uids",
 				Severity:   "warning",
-				Message:    fmt.Sprintf("%d duplicate 64-bit inventory instance ID(s) shared between Lucia and Jason", len(dups)),
+				Message:    fmt.Sprintf("%d duplicate 64-bit inventory instance ID(s) shared across inventories", len(dups)),
 				Repairable: "uids",
 			})
 		}
@@ -126,18 +135,17 @@ func RunDoctorParsed(c *jsav.Container) DoctorReport {
 				Repairable: "remove-aircraft",
 			})
 		}
-		// Verify parallel column lengths and master item index ($0xabb1e011) across all 5 tables
 		rep.Issues = append(rep.Issues, checkInventoryTableIntegrity(inv)...)
 	}
 
-	// Check Active Ped health bounds (in GTA VI, base health is 100..250 while capacity field is 0..100)
+	// Check Active Ped health bounds (GTA VI allows up to 250.0 while saved max health stays 100.0)
 	if ped, ok, err := c.DecodeBlock(BlockActivePed); err == nil && ok && ped != nil {
 		hp, okHP := asFloat64(ped["$0x0834e1d0"])
-		if okHP && (hp <= 0 || hp > 1000) {
+		if okHP && (hp <= 0 || hp > MaxSafeHealth) {
 			rep.Issues = append(rep.Issues, DoctorIssue{
 				ID:         "health_bounds",
 				Severity:   "warning",
-				Message:    fmt.Sprintf("active character health %.2f out of sane bounds (1..1000)", hp),
+				Message:    fmt.Sprintf("active character health %.2f out of safe bounds (1..%.0f)", hp, MaxSafeHealth),
 				Repairable: "health",
 			})
 		}
@@ -160,16 +168,31 @@ func RunDoctorParsed(c *jsav.Container) DoctorReport {
 	return rep
 }
 
+var validRepairNames = map[string]bool{
+	"all":             true,
+	"uids":            true,
+	"health":          true,
+	"money-caps":      true,
+	"remove-aircraft": true,
+}
+
 // Repair executes one or more surgical Save Doctor repairs ("uids", "health", "money-caps", "remove-aircraft", "all").
 func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 	want := make(map[string]bool)
 	for _, r := range repairs {
 		for _, p := range strings.Split(r, ",") {
 			t := strings.ToLower(strings.TrimSpace(p))
-			if t != "" {
-				want[t] = true
+			if t == "" {
+				continue
 			}
+			if !validRepairNames[t] {
+				return nil, nil, fmt.Errorf("unknown repair %q (valid: uids, health, money-caps, remove-aircraft, all)", t)
+			}
+			want[t] = true
 		}
+	}
+	if len(want) == 0 {
+		return nil, nil, fmt.Errorf("no repair specified (valid: uids, health, money-caps, remove-aircraft, all)")
 	}
 	if want["all"] {
 		want["uids"] = true
@@ -180,69 +203,130 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 	cur := raw
 	var actions []string
 
-	// 1. Repair duplicate inventory UIDs between Lucia (inv[0]) and Jason (inv[1])
+	// 1. Repair duplicate inventory UIDs across all 5 tables of Jason's inventory AND update Jason's parent register ($0xd558e4da)
 	if want["uids"] {
 		c, err := jsav.Parse(cur)
 		if err != nil {
 			return nil, nil, err
 		}
 		if inv, ok, err := c.DecodeBlock(BlockInventory); err == nil && ok && inv != nil {
-			dups := findDuplicateInventoryUIDs(inv)
-			if len(dups) > 0 {
-				containers := inv["$0x789bdd41"].([]any)
-				sub0 := containers[0].(map[string]any)["$0xfc8f2620"].(map[string]any)
-				sub1 := containers[1].(map[string]any)["$0xfc8f2620"].(map[string]any)
-				u0 := extractInt64Data(sub0["$0xb4bfeab1"])
-				u1 := extractInt64Data(sub1["$0xb4bfeab1"])
-				used := make(map[int64]bool, len(u0)+len(u1))
-				var nextUID int64 = 1000000000000
-				for _, u := range u0 {
-					used[u] = true
-					if u > nextUID {
-						nextUID = u
+			containers, _ := inv["$0x789bdd41"].([]any)
+			if len(containers) >= 2 {
+				c0, ok0 := containers[0].(map[string]any)
+				c1, ok1 := containers[1].(map[string]any)
+				if ok0 && ok1 {
+					used := collectAllInventoryUIDs(inv)
+					seenLucia := make(map[uint64]bool)
+					for _, tkey := range inventoryTableKeys {
+						if sub, ok := c0[tkey].(map[string]any); ok {
+							for _, u := range extractInt64Data(sub["$0xb4bfeab1"]) {
+								if u != 0 {
+									seenLucia[uint64(u)] = true
+								}
+							}
+						}
 					}
-				}
-				for _, u := range u1 {
-					used[u] = true
-					if u > nextUID {
-						nextUID = u
+					var nextUID int64 = 1000000000000
+					for u := range used {
+						if int64(u) > nextUID {
+							nextUID = int64(u)
+						}
 					}
-				}
-				dupSet := make(map[int64]bool, len(dups))
-				for _, d := range dups {
-					dupSet[d] = true
-				}
-				fixed := 0
-				for i, u := range u1 {
-					if dupSet[u] {
+					allocUID := func() int64 {
 						nextUID++
-						for used[nextUID] {
+						for used[uint64(nextUID)] {
 							nextUID++
 						}
-						u1[i] = nextUID
-						used[nextUID] = true
-						fixed++
+						used[uint64(nextUID)] = true
+						return nextUID
 					}
-				}
-				if fixed > 0 {
+
 					blkBytes, _ := c.BlockBytes(BlockInventory)
 					ent, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockInventory))
-					path := jsav.ExpandBlockPath(ent, blkBytes, "$0x789bdd41.1.$0xfc8f2620.$0xb4bfeab1.$data")
-					newBlk, _, _, err := jsav.EditJSONPath(blkBytes, path, formatInt64ArrayJSON(u1), false)
-					if err != nil {
-						return nil, nil, fmt.Errorf("repair uids: %w", err)
+					curBlk := blkBytes
+					reassigned := make(map[uint64]int64) // oldUID -> newUID (first occurrence in Jason)
+					seenJason := make(map[uint64]bool)
+					fixed := 0
+
+					for _, tkey := range inventoryTableKeys {
+						sub, ok := c1[tkey].(map[string]any)
+						if !ok {
+							continue
+						}
+						uids := extractInt64Data(sub["$0xb4bfeab1"])
+						if len(uids) == 0 {
+							continue
+						}
+						changed := false
+						for i, u := range uids {
+							if u == 0 {
+								continue
+							}
+							key := uint64(u)
+							if seenLucia[key] || seenJason[key] {
+								nu := allocUID()
+								if _, exists := reassigned[key]; !exists {
+									reassigned[key] = nu
+								}
+								uids[i] = nu
+								seenJason[uint64(nu)] = true
+								changed = true
+								fixed++
+							} else {
+								seenJason[key] = true
+							}
+						}
+						if changed {
+							path := jsav.ExpandBlockPath(ent, curBlk, fmt.Sprintf("$0x789bdd41.1.%s.$0xb4bfeab1.$data", tkey))
+							var eErr error
+							curBlk, _, _, eErr = jsav.EditJSONPath(curBlk, path, formatInt64ArrayJSON(uids), false)
+							if eErr != nil {
+								return nil, nil, fmt.Errorf("repair uids %s: %w", tkey, eErr)
+							}
+						}
 					}
-					cur, err = c.ReplaceBlocks(map[uint32][]byte{BlockInventory: newBlk})
-					if err != nil {
-						return nil, nil, err
+
+					// CRITICAL: Update Jason's parent register ($0xd558e4da) so Jason's child items stay linked to their reassigned parent UIDs!
+					regUpdated := 0
+					if len(reassigned) > 0 {
+						if regNode, hasReg := c1["$0xd558e4da"]; hasReg {
+							reg := extractInt64Data(regNode)
+							regChanged := false
+							for i, rv := range reg {
+								if nu, ok := reassigned[uint64(rv)]; ok {
+									reg[i] = nu
+									regChanged = true
+									regUpdated++
+								}
+							}
+							if regChanged {
+								regPath := "$0x789bdd41.1.$0xd558e4da.$data"
+								if _, isArr := regNode.([]any); isArr {
+									regPath = "$0x789bdd41.1.$0xd558e4da"
+								}
+								path := jsav.ExpandBlockPath(ent, curBlk, regPath)
+								var eErr error
+								curBlk, _, _, eErr = jsav.EditJSONPath(curBlk, path, formatInt64ArrayJSON(reg), false)
+								if eErr != nil {
+									return nil, nil, fmt.Errorf("repair uids parent register: %w", eErr)
+								}
+							}
+						}
 					}
-					actions = append(actions, fmt.Sprintf("reassigned %d duplicate UID(s) in Jason's inventory", fixed))
+
+					if fixed > 0 {
+						cur, err = c.ReplaceBlocks(map[uint32][]byte{BlockInventory: curBlk})
+						if err != nil {
+							return nil, nil, err
+						}
+						actions = append(actions, fmt.Sprintf("reassigned %d duplicate UID(s) in Jason's inventory (updated %d parent register link(s))", fixed, regUpdated))
+					}
 				}
 			}
 		}
 	}
 
-	// 2. Repair active ped health bounds
+	// 2. Repair active ped health bounds (GTA VI allows 1..250.0 even when fMaxHealth is 100.0)
 	if want["health"] {
 		c, err := jsav.Parse(cur)
 		if err != nil {
@@ -250,12 +334,12 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 		}
 		if ped, ok, err := c.DecodeBlock(BlockActivePed); err == nil && ok && ped != nil {
 			hp, okHP := asFloat64(ped["$0x0834e1d0"])
-			maxHP, okMHP := asFloat64(ped["$0x4802abf7"])
-			if okHP && okMHP && maxHP > 0 && (hp <= 0 || hp > maxHP) {
+			if okHP && (hp <= 0 || hp > MaxSafeHealth) {
+				targetHP := MaxSafeHealth
 				blkBytes, _ := c.BlockBytes(BlockActivePed)
 				ent, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockActivePed))
 				path := jsav.ExpandBlockPath(ent, blkBytes, "$0x0834e1d0")
-				newBlk, _, _, err := jsav.EditJSONPath(blkBytes, path, formatFloat6(maxHP), false)
+				newBlk, _, _, err := jsav.EditJSONPath(blkBytes, path, formatFloat6(targetHP), false)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -263,7 +347,7 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 				if err != nil {
 					return nil, nil, err
 				}
-				actions = append(actions, fmt.Sprintf("clamped active character health %.2f -> %.2f", hp, maxHP))
+				actions = append(actions, fmt.Sprintf("clamped active character health %.2f -> %.2f", hp, targetHP))
 			}
 		}
 	}
@@ -326,11 +410,46 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 	return cur, actions, nil
 }
 
+func collectAllInventoryUIDs(inv map[string]any) map[uint64]bool {
+	used := make(map[uint64]bool)
+	containers, _ := inv["$0x789bdd41"].([]any)
+	for _, rawC := range containers {
+		cm, ok := rawC.(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, tkey := range inventoryTableKeys {
+			if sub, ok := cm[tkey].(map[string]any); ok {
+				for _, u := range extractInt64Data(sub["$0xb4bfeab1"]) {
+					if u != 0 {
+						used[uint64(u)] = true
+					}
+				}
+			}
+		}
+	}
+	return used
+}
+
 func checkInventoryTableIntegrity(inv map[string]any) []DoctorIssue {
 	var issues []DoctorIssue
 	containers, _ := inv["$0x789bdd41"].([]any)
-	tables := []string{"$0xfc8f2620", "$0x6ebbccb1", "$0xc500ddf4", "$0x9098d12e", "$0x1085013f"}
 	names := []string{"Lucia", "Jason"}
+	globalLive := make(map[uint64]bool)
+	for _, rawC := range containers {
+		cm, ok := rawC.(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, tkey := range inventoryTableKeys {
+			if sub, ok := cm[tkey].(map[string]any); ok {
+				for _, u := range extractInt64Data(sub["$0xb4bfeab1"]) {
+					globalLive[uint64(u)] = true
+				}
+			}
+		}
+	}
+
 	for ci, rawC := range containers {
 		cm, ok := rawC.(map[string]any)
 		if !ok {
@@ -340,14 +459,19 @@ func checkInventoryTableIntegrity(inv map[string]any) []DoctorIssue {
 		if ci < len(names) {
 			who = names[ci]
 		}
+		reg := extractInt64Data(cm["$0xd558e4da"])
+		ownLive := make(map[uint64]bool)
 		expected := make(map[int64]bool)
-		for ti, tkey := range tables {
+		for ti, tkey := range inventoryTableKeys {
 			sub, ok := cm[tkey].(map[string]any)
 			if !ok {
 				continue
 			}
 			guids := extractInt64Data(sub["$0xb4bfeab1"])
 			n := len(guids)
+			for _, u := range guids {
+				ownLive[uint64(u)] = true
+			}
 			for colKey, colVal := range sub {
 				var colLen int
 				switch v := colVal.(type) {
@@ -368,6 +492,28 @@ func checkInventoryTableIntegrity(inv map[string]any) []DoctorIssue {
 						Severity: "error",
 						Message:  fmt.Sprintf("%s %s column %s length %d != GUID count %d", who, tkey, colKey, colLen, n),
 					})
+				}
+			}
+			if len(reg) > 0 {
+				pidxs := extractInt64Data(sub["$0xc5730137"])
+				for r, p := range pidxs {
+					if p < 0 || int(p) >= len(reg) {
+						issues = append(issues, DoctorIssue{
+							ID:       "inventory_parent_oob",
+							Severity: "error",
+							Message:  fmt.Sprintf("%s %s row %d parent register index %d out of bounds (len %d)", who, tkey, r, p, len(reg)),
+						})
+						break
+					}
+					pUID := uint64(reg[p])
+					if !ownLive[pUID] && !globalLive[pUID] {
+						issues = append(issues, DoctorIssue{
+							ID:       "inventory_parent_missing",
+							Severity: "error",
+							Message:  fmt.Sprintf("%s %s row %d parent UID %d does not exist in any inventory", who, tkey, r, reg[p]),
+						})
+						break
+					}
 				}
 			}
 			for r := 0; r < n; r++ {

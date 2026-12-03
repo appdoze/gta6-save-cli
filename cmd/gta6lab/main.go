@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -21,7 +22,7 @@ import (
 	"gta6-save-cli/internal/jsav"
 )
 
-const version = "1.3.0"
+const version = "1.4.0"
 
 func usage(w io.Writer) {
 	fmt.Fprintf(w, `gta6lab v%s — Zero-dependency GTA VI CLI Save Editor (PS5 / Xbox / Victory / Whiplash JSAV & ASAV)
@@ -538,11 +539,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		file := fs.String("file", "", "Path to JSAV save or ZIP")
 		ze := fs.String("zip-entry", "", "Optional ZIP entry")
 		active := fs.String("active", "", "Set active character: lucia or jason")
-		hp := fs.Float64("health", -1, "Set current health (1..200)")
-		maxHP := fs.Float64("max-health", -1, "Set max health (50..200)")
+		hp := fs.Float64("health", -1, "Set current health (1..250)")
+		maxHP := fs.Float64("max-health", -1, "Set max health (50..250)")
 		arm := fs.Float64("armour", -1, "Set worn vest armour (0..150)")
 		rel := fs.Int64("relationship", -1, "Set relationship score (0..100)")
-		relLvl := fs.Int64("rel-level", -1, "Set relationship level (1..3)")
+		relLvl := fs.Int64("rel-level", -1, "Set relationship level (0..4)")
 		relLock := fs.String("rel-locked", "", "Set relationship locked: true or false")
 		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
 		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
@@ -693,9 +694,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fs := flag.NewFlagSet("armory", flag.ContinueOnError)
 		file := fs.String("file", "", "Path to JSAV save or ZIP")
 		ze := fs.String("zip-entry", "", "Optional ZIP entry")
-		ammoCap := fs.Int64("ammo-cap", 0, "Refill existing ammo rows up to this safe cap (1..999)")
+		ammoCap := fs.Int64("ammo-cap", 0, "Refill existing ammo rows up to min(cap, per-ammo PS5-safe cap)")
+		safeAmmo := fs.Bool("safe-ammo", false, "Refill every existing ammo row to its exact PS5-safe per-ammo cap")
+		allowOvercap := fs.Bool("allow-overcap", false, "Allow --ammo-cap above per-ammo PS5-safe caps (up to 999)")
 		maxCons := fs.Bool("max-consumables", false, "Fill/insert all 8 PS5-confirmed pocket consumables to safe game caps for Lucia & Jason")
-		grantTools := fs.Bool("grant-tools", false, "Grant all 11 known unlockable tools in 0x7f587594")
+		grantTools := fs.Bool("grant-tools", false, "Grant all 11 known unlockable tools across 0x6df5d2cf / 0x7f587594")
 		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
 		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
 			return code
@@ -711,8 +714,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		next, actions, err := gta6.EditArmory(raw, gta6.ArmoryEdit{
-			RefillAmmoCap: *ammoCap,
-			GrantAllTools: *grantTools,
+			RefillAmmoCap:  *ammoCap,
+			RefillSafeAmmo: *safeAmmo,
+			AllowOvercap:   *allowOvercap,
+			GrantAllTools:  *grantTools,
 		})
 		if err != nil {
 			fmt.Fprintln(stderr, "error:", err)
@@ -1214,6 +1219,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fs := flag.NewFlagSet("api-serve", flag.ContinueOnError)
 		listen := fs.String("listen", "127.0.0.1:7286", "Listen address (loopback only unless --allow-lan)")
 		allowLAN := fs.Bool("allow-lan", false, "Allow binding to non-loopback LAN addresses")
+		allowAnyPath := fs.Bool("allow-any-path", false, "Allow ?file= to override --save to arbitrary paths")
+		token := fs.String("token", "", "Bearer/X-GTA6Lab-Token required for POST requests (auto-generated if empty)")
+		noAuth := fs.Bool("no-auth", false, "Disable POST bearer token authentication (not recommended)")
 		cacheDir := fs.String("cache", catalog.DefaultCacheDir(), "Local catalog cache directory")
 		saveFile := fs.String("save", "", "Optional default GTA VI JSAV save or ZIP for /api/v1/save/*")
 		saveZE := fs.String("zip-entry", "", "Optional ZIP entry for --save")
@@ -1224,15 +1232,27 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "error:", err)
 			return 1
 		}
+		authTok := strings.TrimSpace(*token)
+		if !*noAuth && authTok == "" {
+			buf := make([]byte, 16)
+			_, _ = rand.Read(buf)
+			authTok = hex.EncodeToString(buf)
+		}
 		srv, err := api.NewServer(api.Config{
-			CacheDir:    *cacheDir,
-			DefaultSave: jsav.Target{File: *saveFile, ZipEntry: *saveZE},
+			CacheDir:     *cacheDir,
+			DefaultSave:  jsav.Target{File: *saveFile, ZipEntry: *saveZE},
+			AuthToken:    authTok,
+			AllowAnyPath: *allowAnyPath,
 		})
 		if err != nil {
 			fmt.Fprintln(stderr, "error:", err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "gta6lab API listening on http://%s (cache=%s)\n", *listen, *cacheDir)
+		if authTok != "" {
+			fmt.Fprintf(stdout, "gta6lab API listening on http://%s (cache=%s, POST auth token=%s)\n", *listen, *cacheDir, authTok)
+		} else {
+			fmt.Fprintf(stdout, "gta6lab API listening on http://%s (cache=%s, WARNING: POST auth disabled)\n", *listen, *cacheDir)
+		}
 		if err := http.ListenAndServe(*listen, srv.Handler()); err != nil {
 			fmt.Fprintln(stderr, "error:", err)
 			return 1
@@ -1297,8 +1317,10 @@ func resolveCatalogVehicleBuild(cacheDir, query string) (gta6.StockVehicleInput,
 				name = b.ModelName
 			}
 			specH, _ := joaat.ParseHash(b.SpecHash)
+			itemH, _ := joaat.ParseHash(b.ItemHash)
 			return gta6.StockVehicleInput{
 				ModelHash: b.ModelU32,
+				ItemHash:  itemH,
 				Name:      name,
 				SpecHash:  specH,
 				Aircraft:  b.Aircraft,
@@ -1314,8 +1336,10 @@ func resolveCatalogVehicleBuild(cacheDir, query string) (gta6.StockVehicleInput,
 				name = b.ModelName
 			}
 			specH, _ := joaat.ParseHash(b.SpecHash)
+			itemH, _ := joaat.ParseHash(b.ItemHash)
 			return gta6.StockVehicleInput{
 				ModelHash: b.ModelU32,
+				ItemHash:  itemH,
 				Name:      name,
 				SpecHash:  specH,
 				Aircraft:  b.Aircraft,

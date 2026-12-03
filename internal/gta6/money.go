@@ -143,14 +143,20 @@ func EditMoney(raw []byte, req MoneyEdit) ([]byte, []string, error) {
 			}
 		}
 
-		// Bank / Checking (inv[0] only)
+		// Bank / Checking (inv[0] only) — preserve existing higher per-row balance so --max never lowers a save's bank!
 		if invIdx == 0 && (wantBank != nil || maxAll) {
 			var bankRows []int
+			rowCaps := make(map[int]int64)
 			var maxCap int64
 			for i := 0; i < n; i++ {
 				if items[i] == ItemMoneyCat && bankSlotCaps[slots[i]] > 0 {
 					bankRows = append(bankRows, i)
-					maxCap += bankSlotCaps[slots[i]]
+					cBox := bankSlotCaps[slots[i]]
+					if amts[i] > cBox {
+						cBox = amts[i]
+					}
+					rowCaps[i] = cBox
+					maxCap += cBox
 				}
 			}
 			if maxCap > MaxBankBalance {
@@ -170,7 +176,7 @@ func EditMoney(raw []byte, req MoneyEdit) ([]byte, []string, error) {
 				}
 				rem := target
 				for _, r := range bankRows {
-					capBox := bankSlotCaps[slots[r]]
+					capBox := rowCaps[r]
 					set := rem
 					if set > capBox {
 						set = capBox

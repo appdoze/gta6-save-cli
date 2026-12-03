@@ -4,12 +4,14 @@ import (
 	"fmt"
 	"strings"
 
+	"gta6-save-cli/internal/joaat"
 	"gta6-save-cli/internal/jsav"
 )
 
-// UnlockChallengeSet sets every "$0x5b6d61b8" completion boolean in the named challenge set(s)
-// inside block 0x3000010d to true (e.g. "0xd6d53427" for Cheat unlocks, "0x348d4be2" for Achievements,
-// or "all" for every challenge category).
+// UnlockChallengeSet sets completion flags in block 0x3000010d (and replaces pSaveParam with the
+// empty parameter {"$type":"0x209f39e2"}). When "cheats" / "0xd6d53427" / "all" is requested,
+// it ALSO sets bit 2 (state |= 2) for all 61 PS5-verified cheat unlock IDs in unlock list blocks
+// 0x6df5d2cf and 0x7f587594 so cheats are actually unlocked in-game (not just marked done).
 func UnlockChallengeSet(raw []byte, targetSetIDs []string) ([]byte, []string, error) {
 	c, err := jsav.Parse(raw)
 	if err != nil {
@@ -25,27 +27,48 @@ func UnlockChallengeSet(raw []byte, targetSetIDs []string) ([]byte, []string, er
 	}
 
 	wantAll := false
+	wantCheats := false
 	want := map[string]bool{}
 	for _, s := range targetSetIDs {
-		t := strings.ToLower(strings.TrimSpace(s))
-		if t == "all" {
-			wantAll = true
-		} else if t == "cheats" {
-			want["0xd6d53427"] = true
-		} else if t == "achievements" {
-			want["0x348d4be2"] = true
-		} else if t != "" {
-			if !strings.HasPrefix(t, "0x") {
-				t = "0x" + t
+		for _, tok := range strings.Split(s, ",") {
+			t := strings.ToLower(strings.TrimSpace(tok))
+			if t == "" {
+				continue
 			}
-			want[t] = true
+			switch t {
+			case "all":
+				wantAll = true
+				wantCheats = true
+			case "cheats":
+				want["0xd6d53427"] = true
+				wantCheats = true
+			case "achievements":
+				want["0x348d4be2"] = true
+			default:
+				if !strings.HasPrefix(t, "0x") {
+					t = "0x" + t
+				}
+				if _, known := challengeSetLabels[t]; !known {
+					return nil, nil, fmt.Errorf("unknown challenge set %q (use cheats, achievements, all, or a known 0x... set hash)", tok)
+				}
+				want[t] = true
+				if t == "0xd6d53427" {
+					wantCheats = true
+				}
+			}
 		}
+	}
+	if !wantAll && len(want) == 0 {
+		return nil, nil, fmt.Errorf("no challenge set specified")
 	}
 
 	blkBytes, _ := c.BlockBytes(BlockChallenges)
 	ent, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockChallenges))
 	cur := blkBytes
+	replacements := map[uint32][]byte{}
 	var actions []string
+	paramKey := "$" + joaat.FormatHex(joaat.Hash("pSaveParam"))
+	matchedSets := 0
 
 	for setIdx, rawSet := range list {
 		sm, ok := rawSet.(map[string]any)
@@ -61,6 +84,7 @@ func UnlockChallengeSet(raw []byte, targetSetIDs []string) ([]byte, []string, er
 		if !wantAll && !want[id] {
 			continue
 		}
+		matchedSets++
 		items, _ := sm["$0x272d68ad"].([]any)
 		flipped := 0
 		for itemIdx, rawItem := range items {
@@ -74,6 +98,13 @@ func UnlockChallengeSet(raw []byte, targetSetIDs []string) ([]byte, []string, er
 				if err != nil {
 					return nil, nil, err
 				}
+				if _, hasParam := im[paramKey]; hasParam {
+					pp := jsav.ExpandBlockPath(ent, cur, fmt.Sprintf("$0x0d01aa6b.%d.$0x272d68ad.%d.%s", setIdx, itemIdx, paramKey))
+					cur, _, _, err = jsav.EditJSONPath(cur, pp, `{"$type":"0x209f39e2"}`, false)
+					if err != nil {
+						return nil, nil, err
+					}
+				}
 				flipped++
 			}
 		}
@@ -81,13 +112,59 @@ func UnlockChallengeSet(raw []byte, targetSetIDs []string) ([]byte, []string, er
 		if lbl == "" {
 			lbl = id
 		}
-		actions = append(actions, fmt.Sprintf("%s (%s): unlocked %d new flag(s) (total %d)", lbl, id, flipped, len(items)))
+		actions = append(actions, fmt.Sprintf("%s (%s): completed %d new tracker(s) (total %d)", lbl, id, flipped, len(items)))
+	}
+	if matchedSets == 0 {
+		return nil, nil, fmt.Errorf("none of the requested challenge sets were found in block 0x3000010d")
+	}
+	if string(cur) != string(blkBytes) {
+		replacements[BlockChallenges] = cur
 	}
 
-	if len(actions) == 0 {
+	// Real in-game cheat unlock: set bit 2 (state |= 2) for all 61 cheat unlock IDs across 0x6df5d2cf and 0x7f587594
+	if wantCheats {
+		cheatIDSet := make(map[uint32]bool, len(KnownCheatUnlockIDs))
+		for _, cid := range KnownCheatUnlockIDs {
+			cheatIDSet[cid] = true
+		}
+		unlockedBits := 0
+		for _, blkH := range []uint32{BlockUnlockList0, BlockToolsUnlock} {
+			ubody, okU, uErr := c.DecodeBlock(blkH)
+			if uErr != nil || !okU || ubody == nil {
+				continue
+			}
+			hashes := extractUint32Data(ubody["$0xc17a88eb"])
+			states := extractInt64Data(ubody["$0xd681b464"])
+			n := len(hashes)
+			if len(states) < n {
+				n = len(states)
+			}
+			changed := false
+			for i := 0; i < n; i++ {
+				if cheatIDSet[hashes[i]] && (states[i]&2) == 0 {
+					states[i] |= 2
+					changed = true
+					unlockedBits++
+				}
+			}
+			if changed {
+				uBytes, _ := c.BlockBytes(blkH)
+				uEnt, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", blkH))
+				p := jsav.ExpandBlockPath(uEnt, uBytes, "$0xd681b464.$data")
+				newU, _, _, eErr := jsav.EditJSONPath(uBytes, p, formatInt64ArrayJSON(states), false)
+				if eErr != nil {
+					return nil, nil, fmt.Errorf("unlock cheats in 0x%08x: %w", blkH, eErr)
+				}
+				replacements[blkH] = newU
+			}
+		}
+		actions = append(actions, fmt.Sprintf("cheat unlock lists (0x6df5d2cf / 0x7f587594): set bit 2 on %d cheat(s)", unlockedBits))
+	}
+
+	if len(replacements) == 0 {
 		return raw, actions, nil
 	}
-	rebuilt, err := c.ReplaceBlocks(map[uint32][]byte{BlockChallenges: cur})
+	rebuilt, err := c.ReplaceBlocks(replacements)
 	if err != nil {
 		return nil, nil, err
 	}

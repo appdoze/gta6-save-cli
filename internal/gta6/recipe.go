@@ -1,6 +1,7 @@
 package gta6
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -36,14 +37,16 @@ type RawBlockEdit struct {
 	Create bool   `json:"create,omitempty"`
 }
 
-// LoadRecipe parses a JSON recipe file from disk.
+// LoadRecipe parses a JSON recipe file from disk, rejecting unknown fields to catch typos early.
 func LoadRecipe(path string) (*Recipe, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
 	var r Recipe
-	if err := json.Unmarshal(data, &r); err != nil {
+	if err := dec.Decode(&r); err != nil {
 		return nil, fmt.Errorf("parse recipe %q: %w", path, err)
 	}
 	return &r, nil

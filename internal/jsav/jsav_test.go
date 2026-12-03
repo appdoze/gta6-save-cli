@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -107,5 +108,100 @@ func TestJSAVEditAndUndoAndZip(t *testing.T) {
 	gotZ, err := GetBlock(zt, "0x1ed95b5e", "cash")
 	if err != nil || gotZ != "7777" {
 		t.Fatalf("zip read after edit got %q err=%v", gotZ, err)
+	}
+}
+
+func TestJSAVAlwaysEndsWithTrailingNULAcrossAll16Alignments(t *testing.T) {
+	raw := makeTestJSAV()
+	c, err := Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Vary replacement block length across 16 consecutive sizes to hit every mod-16 residue!
+	for padLen := 0; padLen < 16; padLen++ {
+		val := fmt.Sprintf("%d", 1000+padLen)
+		if padLen > 0 {
+			val = `"` + string(bytes.Repeat([]byte("a"), padLen)) + `"`
+		}
+		blk, _ := c.BlockBytes(0x029bbf82)
+		ent, _ := c.ResolveBlock("0x029bbf82")
+		path := ExpandBlockPath(ent, blk, "$0x2e4a1cda")
+		nb, _, _, err := EditJSONPath(blk, path, val, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := c.ReplaceBlocks(map[uint32][]byte{0x029bbf82: nb})
+		if err != nil {
+			t.Fatalf("padLen=%d ReplaceBlocks failed: %v", padLen, err)
+		}
+		if len(out)%16 != 0 {
+			t.Fatalf("padLen=%d not 16-byte aligned: len=%d", padLen, len(out))
+		}
+		if out[len(out)-1] != 0 {
+			t.Fatalf("padLen=%d missing trailing NUL byte (len=%d)", padLen, len(out))
+		}
+	}
+}
+
+func TestUndoIsolationDeletedFileAndDoubleUndo(t *testing.T) {
+	tmp := t.TempDir()
+	p1 := filepath.Join(tmp, "SARC0000")
+	p2 := filepath.Join(tmp, "SARC0000.jsav")
+	if err := os.WriteFile(p1, []byte("v1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p2, []byte("other-file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Create backup for SARC0000.jsav FIRST, then two edits for SARC0000
+	if _, err := CreateBackup(p2, []byte("other-file-bak")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreateBackup(p1, []byte("v1")); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(p1, []byte("v2"), 0o600)
+	if _, err := CreateBackup(p1, []byte("v2")); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(p1, []byte("v3"), 0o600)
+
+	// ListBackups(SARC0000) must NEVER include SARC0000.jsav's backup!
+	baks, err := ListBackups(p1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range baks {
+		if filepath.Base(b.Path) == "SARC0000.jsav.orig.bak" || bytes.Contains([]byte(b.Name), []byte(".jsav.")) {
+			t.Fatalf("SARC0000 matched SARC0000.jsav backup: %s", b.Name)
+		}
+	}
+
+	// Undo #1: v3 -> v2
+	if _, _, err := RestoreBackup(p1, false, true); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(p1)
+	if string(got) != "v2" {
+		t.Fatalf("first undo expected v2, got %q", string(got))
+	}
+
+	// Undo #2: v2 -> v1 (must step backward, NOT redo v3!)
+	if _, _, err := RestoreBackup(p1, false, true); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = os.ReadFile(p1)
+	if string(got) != "v1" {
+		t.Fatalf("second undo expected v1, got %q", string(got))
+	}
+
+	// Undo after file deleted: must succeed from .orig.bak!
+	_ = os.Remove(p1)
+	if _, _, err := RestoreBackup(p1, true, true); err != nil {
+		t.Fatalf("undo after deletion failed: %v", err)
+	}
+	got, _ = os.ReadFile(p1)
+	if string(got) != "v1" {
+		t.Fatalf("restore after delete expected v1, got %q", string(got))
 	}
 }

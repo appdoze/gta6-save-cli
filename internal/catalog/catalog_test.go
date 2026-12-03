@@ -94,7 +94,12 @@ func TestHeavyParsersAndCommunityShard(t *testing.T) {
 		_, _ = w.Write([]byte("CONSUMABLES = (('adrenaline', 'consumable_pocket_bullshark_001', 3), ('cigarettes', 'consumable_pocket_cigarettes_001', 40))\nORDER = []\n"))
 	})
 	mux.HandleFunc("/trophydata.py", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("TROPHIES = (_n('vice_got_a_price', 'Vice Got a Price!', PLATINUM, 'Earn every other trophy.', 'platinum'),)\n"))
+		_, _ = w.Write([]byte("TROPHIES = (\n" +
+			"    _n('vice_got_a_price', 'Vice Got a Price!', PLATINUM, 'Earn every other trophy.', 'platinum'),\n" +
+			"    _n('family_matters', 'Family Matters', BRONZE, \"Finish the mission Child's Play.\", 'story', hidden=True),\n" +
+			"    _s('cunning_stunts', 'Cunning Stunts', SILVER, 'Complete 250 unique stunts.', ('stunts', 250)),\n" +
+			"    _s('dont_touch_my_deck', \"Don't Touch My Deck\", BRONZE, 'Finish three full card collections.', ('line', 'cardsets', 3, 'count')),\n" +
+			")\n"))
 	})
 	mux.HandleFunc("/fogdata.py", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("NAMED = ('region_vice_beach', 'region_kalaga')\nCELLS = (3191252, 8927397)\n"))
@@ -136,7 +141,7 @@ func TestHeavyParsersAndCommunityShard(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := cat.Stats()
-	if st.Places != 2 || st.Garments != 2 || st.Consumables != 2 || st.Trophies != 1 || st.FogRegions != 4 || st.VehicleBuilds != 1 || st.CommunityShards != 1 {
+	if st.Places != 2 || st.Garments != 2 || st.Consumables != 2 || st.Trophies != 4 || st.FogRegions != 4 || st.VehicleBuilds != 1 || st.CommunityShards != 1 {
 		t.Fatalf("unexpected stats: %+v", st)
 	}
 	if !cat.Garments[1].ShopRisk || cat.Garments[0].ShopRisk {

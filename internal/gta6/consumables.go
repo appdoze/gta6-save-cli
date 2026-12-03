@@ -1,7 +1,9 @@
 package gta6
 
 import (
+	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -31,6 +33,7 @@ var DefaultConsumables = []ConsumableItem{
 
 // MaxConsumables fills or inserts all provided pocket consumables (slotid_pocket = 0xdfb35a06)
 // to their safe game-confirmed caps for both Lucia (inv[0]) and Jason (inv[1]).
+// Newly inserted rows update every parallel column of $0xfc8f2620 AND register in $0xabb1e011.
 // Never modifies safehouse storage rows.
 func MaxConsumables(raw []byte, items []ConsumableItem) ([]byte, []string, error) {
 	if len(items) == 0 {
@@ -49,27 +52,20 @@ func MaxConsumables(raw []byte, items []ConsumableItem) ([]byte, []string, error
 		return nil, nil, fmt.Errorf("inventory container list missing")
 	}
 
-	// Collect all existing UIDs across inv[0] and inv[1] so newly inserted rows never collide.
-	usedUIDs := make(map[int64]bool)
+	// Collect all existing UIDs across ALL 5 tables of BOTH inventories so newly inserted rows never collide.
+	usedUIDs := collectAllInventoryUIDs(inv)
 	var nextUID int64 = 2000000000000
-	for idx := 0; idx < len(containers) && idx < 2; idx++ {
-		if cm, ok := containers[idx].(map[string]any); ok {
-			if sub, ok := cm["$0xfc8f2620"].(map[string]any); ok {
-				for _, u := range extractInt64Data(sub["$0xb4bfeab1"]) {
-					usedUIDs[u] = true
-					if u > nextUID {
-						nextUID = u
-					}
-				}
-			}
+	for u := range usedUIDs {
+		if int64(u) > nextUID {
+			nextUID = int64(u)
 		}
 	}
 	allocUID := func() int64 {
 		nextUID++
-		for usedUIDs[nextUID] {
+		for usedUIDs[uint64(nextUID)] {
 			nextUID++
 		}
-		usedUIDs[nextUID] = true
+		usedUIDs[uint64(nextUID)] = true
 		return nextUID
 	}
 
@@ -92,76 +88,167 @@ func MaxConsumables(raw []byte, items []ConsumableItem) ([]byte, []string, error
 		itHashes := extractUint32Data(sub["$0xbe8e255c"])
 		slots := extractUint32Data(sub["$0x12ae4287"])
 		amts := extractInt64Data(sub["$0xe3fead7a"])
-		rawFlags, _ := sub["$0x63b44f39"].([]any)
-		flags := make([]bool, len(rawFlags))
-		for i, rf := range rawFlags {
-			flags[i], _ = rf.(bool)
-		}
 
 		n := len(uids)
-		if len(parents) != n || len(itHashes) != n || len(slots) != n || len(amts) != n {
+		if n == 0 || len(parents) != n || len(itHashes) != n || len(slots) != n || len(amts) != n {
 			continue
 		}
-		// Auto-detect character pocket parent row from existing slotid_pocket rows
-		pocketParent := int64(3)
-		if invIdx == 1 {
-			pocketParent = 2
-		}
+
+		// Auto-detect character pocket parent register index from existing slotid_pocket rows
+		pocketParent := int64(-1)
+		tplRow := -1
 		pocketRowByItem := make(map[uint32]int)
 		for i := 0; i < n; i++ {
 			if slots[i] == SlotPocket {
 				pocketParent = parents[i]
+				tplRow = i
 				pocketRowByItem[itHashes[i]] = i
 			}
 		}
+		if pocketParent < 0 {
+			// Fall back to parent register 0 (root container) if valid
+			reg := extractInt64Data(cm["$0xd558e4da"])
+			if len(reg) > 0 {
+				pocketParent = 0
+				tplRow = 0
+			}
+		}
 
-		updated, added := 0, 0
+		type newRow struct {
+			uid    int64
+			parent int64
+			item   uint32
+			slot   uint32
+			amt    int64
+		}
+		var inserts []newRow
+		updated := 0
 		for _, ci := range items {
 			if rowIdx, exists := pocketRowByItem[ci.Hash]; exists {
 				if amts[rowIdx] < ci.MaxCap {
 					amts[rowIdx] = ci.MaxCap
 					updated++
 				}
-			} else {
-				uids = append(uids, allocUID())
-				parents = append(parents, pocketParent)
-				itHashes = append(itHashes, ci.Hash)
-				slots = append(slots, SlotPocket)
-				amts = append(amts, ci.MaxCap)
-				if len(flags) == len(uids)-1 {
-					flags = append(flags, false)
-				}
-				added++
+			} else if pocketParent >= 0 {
+				inserts = append(inserts, newRow{
+					uid:    allocUID(),
+					parent: pocketParent,
+					item:   ci.Hash,
+					slot:   SlotPocket,
+					amt:    ci.MaxCap,
+				})
 			}
 		}
 
+		added := len(inserts)
 		if updated == 0 && added == 0 {
 			continue
 		}
 
 		prefix := fmt.Sprintf("$0x789bdd41.%d.$0xfc8f2620", invIdx)
 		if added > 0 {
-			for _, kv := range []struct {
-				path string
-				val  string
-			}{
-				{prefix + ".$0xb4bfeab1.$data", formatInt64ArrayJSON(uids)},
-				{prefix + ".$0xc5730137.$data", formatInt64ArrayJSON(parents)},
-				{prefix + ".$0xbe8e255c.$data", formatUint32ArrayJSON(itHashes)},
-				{prefix + ".$0x12ae4287.$data", formatUint32ArrayJSON(slots)},
-				{prefix + ".$0xe3fead7a.$data", formatInt64ArrayJSON(amts)},
-			} {
-				p := jsav.ExpandBlockPath(ent, cur, kv.path)
-				cur, _, _, err = jsav.EditJSONPath(cur, p, kv.val, false)
+			for _, nr := range inserts {
+				uids = append(uids, nr.uid)
+				parents = append(parents, nr.parent)
+				itHashes = append(itHashes, nr.item)
+				slots = append(slots, nr.slot)
+				amts = append(amts, nr.amt)
+			}
+
+			// Update EVERY parallel column in $0xfc8f2620 in deterministic key order
+			keys := make([]string, 0, len(sub))
+			for k := range sub {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+
+			for _, k := range keys {
+				switch k {
+				case "$0xb4bfeab1":
+					p := jsav.ExpandBlockPath(ent, cur, prefix+".$0xb4bfeab1.$data")
+					cur, _, _, err = jsav.EditJSONPath(cur, p, formatInt64ArrayJSON(uids), false)
+				case "$0xc5730137":
+					p := jsav.ExpandBlockPath(ent, cur, prefix+".$0xc5730137.$data")
+					cur, _, _, err = jsav.EditJSONPath(cur, p, formatInt64ArrayJSON(parents), false)
+				case "$0xbe8e255c":
+					p := jsav.ExpandBlockPath(ent, cur, prefix+".$0xbe8e255c.$data")
+					cur, _, _, err = jsav.EditJSONPath(cur, p, formatUint32ArrayJSON(itHashes), false)
+				case "$0x12ae4287":
+					p := jsav.ExpandBlockPath(ent, cur, prefix+".$0x12ae4287.$data")
+					cur, _, _, err = jsav.EditJSONPath(cur, p, formatUint32ArrayJSON(slots), false)
+				case "$0xe3fead7a":
+					p := jsav.ExpandBlockPath(ent, cur, prefix+".$0xe3fead7a.$data")
+					cur, _, _, err = jsav.EditJSONPath(cur, p, formatInt64ArrayJSON(amts), false)
+				default:
+					if rawArr, isRaw := sub[k].([]any); isRaw && len(rawArr) == n {
+						defVal := any(false)
+						if k != "$0x63b44f39" && tplRow >= 0 && tplRow < len(rawArr) {
+							defVal = rawArr[tplRow]
+						}
+						nextArr := make([]any, 0, n+added)
+						nextArr = append(nextArr, rawArr...)
+						for j := 0; j < added; j++ {
+							nextArr = append(nextArr, defVal)
+						}
+						enc, mErr := json.Marshal(nextArr)
+						if mErr != nil {
+							return nil, nil, mErr
+						}
+						p := jsav.ExpandBlockPath(ent, cur, prefix+"."+k)
+						cur, _, _, err = jsav.EditJSONPath(cur, p, string(enc), false)
+					} else if colMap, isMap := sub[k].(map[string]any); isMap {
+						arr, okArr := colMap["$data"].([]any)
+						if !okArr || len(arr) != n {
+							continue
+						}
+						content, _ := colMap["$content"].(string)
+						var repJSON string
+						if content == "float_array" {
+							vals := extractFloat64Data(colMap)
+							var defF float64
+							if tplRow >= 0 && tplRow < len(vals) {
+								defF = vals[tplRow]
+							}
+							for j := 0; j < added; j++ {
+								vals = append(vals, defF)
+							}
+							repJSON = formatFloat64ArrayJSON(vals)
+						} else {
+							vals := extractInt64Data(colMap)
+							var defI int64
+							if tplRow >= 0 && tplRow < len(vals) {
+								defI = vals[tplRow]
+							}
+							for j := 0; j < added; j++ {
+								vals = append(vals, defI)
+							}
+							repJSON = formatInt64ArrayJSON(vals)
+						}
+						p := jsav.ExpandBlockPath(ent, cur, prefix+"."+k+".$data")
+						cur, _, _, err = jsav.EditJSONPath(cur, p, repJSON, false)
+					}
+				}
 				if err != nil {
-					return nil, nil, err
+					return nil, nil, fmt.Errorf("consumables inv[%d] col %s: %w", invIdx, k, err)
 				}
 			}
-			if len(flags) == len(uids) {
-				p := jsav.ExpandBlockPath(ent, cur, prefix+".$0x63b44f39")
-				cur, _, _, err = jsav.EditJSONPath(cur, p, formatBoolArrayJSON(flags), false)
+
+			// Register every newly inserted row in the master item index ($0xabb1e011) as (row << 4) | 1
+			if idxNode, hasIdx := cm["$0xabb1e011"]; hasIdx {
+				oldIdx := extractInt64Data(idxNode)
+				newIdx := make([]int64, 0, len(oldIdx)+added)
+				newIdx = append(newIdx, oldIdx...)
+				for j := 0; j < added; j++ {
+					newIdx = append(newIdx, (int64(n+j)<<4)|1)
+				}
+				idxPath := fmt.Sprintf("$0x789bdd41.%d.$0xabb1e011.$data", invIdx)
+				if _, isArr := idxNode.([]any); isArr {
+					idxPath = fmt.Sprintf("$0x789bdd41.%d.$0xabb1e011", invIdx)
+				}
+				p := jsav.ExpandBlockPath(ent, cur, idxPath)
+				cur, _, _, err = jsav.EditJSONPath(cur, p, formatInt64ArrayJSON(newIdx), false)
 				if err != nil {
-					return nil, nil, err
+					return nil, nil, fmt.Errorf("consumables inv[%d] item index: %w", invIdx, err)
 				}
 			}
 		} else {

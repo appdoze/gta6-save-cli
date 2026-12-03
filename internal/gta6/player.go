@@ -10,11 +10,11 @@ import (
 // PlayerEdit specifies optional player/character edits. Nil fields are untouched.
 type PlayerEdit struct {
 	ActiveCharacter string   // "lucia" or "jason"
-	Health          *float64 // 1..maxHealth
-	MaxHealth       *float64 // 100..200
+	Health          *float64 // 1..250
+	MaxHealth       *float64 // 50..250
 	VestArmour      *float64 // 0..150
 	Relationship    *int64   // 0..100
-	RelLevel        *int64   // 1..3
+	RelLevel        *int64   // 0..4
 	RelLocked       *bool
 }
 
@@ -38,11 +38,14 @@ func EditPlayer(raw []byte, req PlayerEdit) ([]byte, []string, error) {
 
 		if req.ActiveCharacter != "" {
 			var h uint32
+			var label string
 			switch strings.ToLower(strings.TrimSpace(req.ActiveCharacter)) {
 			case "lucia":
 				h = CharHashLucia
+				label = "Lucia"
 			case "jason":
 				h = CharHashJason
+				label = "Jason"
 			default:
 				return nil, nil, fmt.Errorf("active character must be 'lucia' or 'jason' (got %q)", req.ActiveCharacter)
 			}
@@ -51,11 +54,19 @@ func EditPlayer(raw []byte, req PlayerEdit) ([]byte, []string, error) {
 			if err != nil {
 				return nil, nil, err
 			}
-			actions = append(actions, fmt.Sprintf("active character -> %s (0x%08x)", strings.Title(strings.ToLower(req.ActiveCharacter)), h))
+			// Sync ScriptInitialSpawn mirror (0xec2a7ce9.$0x45a134ec.$0xdee94c27.$0x72f469e2) if present
+			if spawnBytes, hasSpawn := c.BlockBytes(BlockInitialSpawn); hasSpawn {
+				spawnEnt, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockInitialSpawn))
+				sp := jsav.ExpandBlockPath(spawnEnt, spawnBytes, "$0x45a134ec.$0xdee94c27.$0x72f469e2")
+				if newSpawn, _, _, sErr := jsav.EditJSONPath(spawnBytes, sp, fmt.Sprintf("%d", int32(h)), false); sErr == nil {
+					replacements[BlockInitialSpawn] = newSpawn
+				}
+			}
+			actions = append(actions, fmt.Sprintf("active character -> %s (0x%08x)", label, h))
 		}
 		if req.MaxHealth != nil {
-			if *req.MaxHealth < 50 || *req.MaxHealth > 200 {
-				return nil, nil, fmt.Errorf("max health %.2f out of safe range 50..200", *req.MaxHealth)
+			if *req.MaxHealth < 50 || *req.MaxHealth > MaxSafeHealth {
+				return nil, nil, fmt.Errorf("max health %.2f out of safe range 50..%.0f", *req.MaxHealth, MaxSafeHealth)
 			}
 			p := jsav.ExpandBlockPath(ent, cur, "$0x4802abf7")
 			cur, _, _, err = jsav.EditJSONPath(cur, p, formatFloat6(*req.MaxHealth), false)
@@ -65,8 +76,8 @@ func EditPlayer(raw []byte, req PlayerEdit) ([]byte, []string, error) {
 			actions = append(actions, fmt.Sprintf("max health -> %.2f", *req.MaxHealth))
 		}
 		if req.Health != nil {
-			if *req.Health < 1 || *req.Health > 200 {
-				return nil, nil, fmt.Errorf("health %.2f out of safe range 1..200", *req.Health)
+			if *req.Health < 1 || *req.Health > MaxSafeHealth {
+				return nil, nil, fmt.Errorf("health %.2f out of safe range 1..%.0f", *req.Health, MaxSafeHealth)
 			}
 			p := jsav.ExpandBlockPath(ent, cur, "$0x0834e1d0")
 			cur, _, _, err = jsav.EditJSONPath(cur, p, formatFloat6(*req.Health), false)
@@ -98,8 +109,8 @@ func EditPlayer(raw []byte, req PlayerEdit) ([]byte, []string, error) {
 			actions = append(actions, fmt.Sprintf("relationship -> %d", *req.Relationship))
 		}
 		if req.RelLevel != nil {
-			if *req.RelLevel < 1 || *req.RelLevel > 3 {
-				return nil, nil, fmt.Errorf("relationship level %d out of range 1..3", *req.RelLevel)
+			if *req.RelLevel < 0 || *req.RelLevel > 4 {
+				return nil, nil, fmt.Errorf("relationship level %d out of range 0..4", *req.RelLevel)
 			}
 			p := jsav.ExpandBlockPath(ent, cur, "$0x650b110b")
 			cur, _, _, err = jsav.EditJSONPath(cur, p, fmt.Sprintf("%d", *req.RelLevel), false)

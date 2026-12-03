@@ -252,6 +252,8 @@ func (c *Container) ReplaceBlocks(replacements map[uint32][]byte) ([]byte, error
 
 	totalLen := c.JSONStart + jsonBuf.Len()
 	if c.Aligned16 {
+		// Rockstar JSAV v3 always ends with at least 1 NUL byte after "]\r\n}" before 16-byte alignment.
+		totalLen++
 		if rem := totalLen % 16; rem != 0 {
 			totalLen += 16 - rem
 		}

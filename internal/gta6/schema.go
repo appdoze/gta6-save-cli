@@ -6,25 +6,30 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"gta6-save-cli/internal/joaat"
 )
 
 // Core GTA VI JSAV v3 block hashes (observed on real PS5 PPSA38500 & PPSA01547 saves).
 const (
-	BlockInventory   uint32 = 0xd3f59a5e
-	BlockStats       uint32 = 0x0635cbd9
-	BlockWorldClock  uint32 = 0x765fb4e3
-	BlockActivePed   uint32 = 0xe528fe31
-	BlockPlayer      uint32 = 0x22a87829
-	BlockLooks       uint32 = 0x9653b39d
-	BlockFogOfWar    uint32 = 0x6ac593ca
-	BlockChallenges  uint32 = 0x3000010d
-	BlockToolsUnlock uint32 = 0x7f587594
-	BlockVehPayloads uint32 = 0x7e56d644
-	BlockLedger      uint32 = 0x6296c122
+	BlockInventory    uint32 = 0xd3f59a5e
+	BlockStats        uint32 = 0x0635cbd9
+	BlockWorldClock   uint32 = 0x765fb4e3 // SimpleVariables
+	BlockWorldPersist uint32 = 0x5399d3f4 // Persistence clock mirror
+	BlockInitialSpawn uint32 = 0xec2a7ce9 // ScriptInitialSpawn (LastTimeOfDay + active character mirror)
+	BlockActivePed    uint32 = 0xe528fe31
+	BlockPlayer       uint32 = 0x22a87829
+	BlockLooks        uint32 = 0x9653b39d
+	BlockFogOfWar     uint32 = 0x6ac593ca
+	BlockChallenges   uint32 = 0x3000010d
+	BlockUnlockList0  uint32 = 0x6df5d2cf // Unlock list page 0 (36 of 61 cheats + tools)
+	BlockToolsUnlock  uint32 = 0x7f587594 // Unlock list page 1 (25 of 61 cheats + tools)
+	BlockVehPayloads  uint32 = 0x7e56d644
+	BlockLedger       uint32 = 0x6296c122
 
 	ItemMoneyCat  uint32 = 0x7c407083
 	SlotCash      uint32 = 0xf8248dc6
-	FrozenParent  uint32 = 0xb26ad4a1
+	FrozenParent  uint32 = 0xb26ad4a1 // joaat("bank_frozen")
 	SlotAmmo      uint32 = 0xb0117842
 
 	StatTotalProgress uint32 = 0xd3526971
@@ -34,18 +39,21 @@ const (
 	CharHashLucia uint32 = 0xd058819f
 	CharHashJason uint32 = 0x072b3ff4
 
-	MaxPocketCash    int64 = 20000
-	MaxFamilySavings int64 = 2000000
-	MaxBankBalance   int64 = 999999999
-	MaxCheckingStack int64 = 1500000
-	MaxGaragePhone   int   = 40
-	KnownFogTotal    int   = 888
+	StoryCheatMarker uint32 = 0xca39875f
+
+	MaxPocketCash    int64   = 20000
+	MaxFamilySavings int64   = 2000000
+	MaxBankBalance   int64   = 999999999
+	MaxCheckingStack int64   = 1500000
+	MaxSafeHealth    float64 = 250.0
+	MaxGaragePhone   int     = 40
+	KnownFogTotal    int     = 888
 )
 
 var bankSlotCaps = map[uint32]int64{
 	0x006854cf: 15000,
 	0x81cc2559: 85000,
-	0x9e5f7b71: 100000,
+	0x9e5f7b71: 123844,
 	0x33aff5cf: MaxCheckingStack,
 }
 
@@ -57,7 +65,36 @@ var savingsSlotCaps = map[uint32]int64{
 	0x3afc3978: 1000000,
 }
 
-// KnownTools lists GTA VI unlockable tool hashes in block 0x7f587594.
+// KnownAmmoCaps maps each ammo item JOAAT hash to its PS5-safe game cap (matching Save Garage item_caps.json).
+var KnownAmmoCaps = map[uint32]int64{
+	joaat.Hash("ammo_pistol"):                 100,
+	joaat.Hash("ammo_shotgun"):                100,
+	joaat.Hash("ammo_revolver"):               100,
+	joaat.Hash("ammo_marksman"):               120,
+	joaat.Hash("ammo_rifle"):                  300,
+	joaat.Hash("ammo_smg"):                    300,
+	joaat.Hash("ammo_sniper"):                 80,
+	joaat.Hash("ammo_mg"):                     200,
+	joaat.Hash("ammo_minigun"):                300,
+	joaat.Hash("ammo_sporting"):               200,
+	joaat.Hash("ammo_thrown_grenade"):         5,
+	joaat.Hash("ammo_thrown_bomb"):            5,
+	joaat.Hash("ammo_molotov"):                5,
+	joaat.Hash("ammo_thrown_flashbang"):       5,
+	joaat.Hash("ammo_launched_rpg"):           4,
+	joaat.Hash("ammo_launched_homing"):        5,
+	joaat.Hash("ammo_special_flare"):          6,
+	joaat.Hash("ammo_launched_spear"):         10,
+	joaat.Hash("ammo_launched_grenade"):       12,
+	joaat.Hash("ammo_launched_grenade_smoke"): 12,
+	joaat.Hash("ammo_special_stun"):           12,
+	joaat.Hash("ammo_pistol_rubber"):          100,
+	joaat.Hash("ammo_shotgun_bag"):            100,
+	joaat.Hash("ammo_rifle_rubber"):           300,
+	joaat.Hash("ammo_sniper_non_lethal"):      80,
+}
+
+// KnownTools lists GTA VI unlockable tool hashes across unlock blocks 0x6df5d2cf / 0x7f587594.
 var KnownTools = []struct {
 	Hash uint32
 	Name string
@@ -69,10 +106,26 @@ var KnownTools = []struct {
 	{0x80718941, "Key cloner"},
 	{0x54e65fba, "Lockpick"},
 	{0xd17e2826, "Metal detector"},
-	{0x2db88fb4, "Plate changer"},
-	{0x6c246465, "Screwdriver"},
-	{0x7bf9ba37, "Slim jim"},
-	{0x1e5c8e58, "Tracker jammer"},
+	{0x2dec0628, "Plate changer"},
+	{0xc7b2d735, "Screwdriver"},
+	{0xb1a3c751, "Slim jim"},
+	{0x311b5b76, "Tracker jammer"},
+}
+
+// KnownCheatUnlockIDs holds the 61 PS5-verified cheat unlock item IDs in blocks 0x6df5d2cf and 0x7f587594
+// (from EizoVoid's GTA-VI-61-CheatCodes-Unlocker / Save Garage cheatdata.py, GPL-3.0).
+var KnownCheatUnlockIDs = []uint32{
+	0x7f287fc1, 0x1dbf68a3, 0x008ed056, 0xb4d6e48e, 0xc8ebd173, 0x19129ec4,
+	0x469e81ec, 0xaa4633e9, 0xd0a22d4c, 0xfde0f9ee, 0x9dee5781, 0x3adb11e6,
+	0x813bb5b8, 0x6f326b08, 0x65f55e03, 0x92817186, 0x64957d65, 0xf57f51bf,
+	0x6c8e9cd4, 0x56bb6e7c, 0x1e0527b4, 0x8d026b8a, 0x139e9b12, 0xb92c5887,
+	0xf0623e2a, 0x2891bfcc, 0xafbb1143, 0x17f89863, 0xd6b40416, 0x298f1645,
+	0x04d370a8, 0x2429a411, 0x9cd9ebef, 0x474db6d9, 0x26404ec9, 0xe13de1d8,
+	0x6a5de5c5, 0xa7ad0fda, 0xc6d9590b, 0xbb1b89c4, 0x0e0ac767, 0x2f1e4968,
+	0xe117791c, 0xd5998d92, 0x9b194b6f, 0xd32171b5, 0xa43f93f2, 0xb5fe376f,
+	0x7ec5c8ff, 0x90676c42, 0x5b080184, 0x6cd2a519, 0x8053cbf3, 0x91e96f1e,
+	0x5b9e0288, 0xbb75eddf, 0xa8d04890, 0xbb7eeded, 0x853f816f, 0x980126f2,
+	0xf1bbda66,
 }
 
 var challengeSetLabels = map[string]string{
@@ -83,10 +136,10 @@ var challengeSetLabels = map[string]string{
 	"0x073d2400": "Criminal",
 	"0x8d42de3f": "Exploration",
 	"0xb246908b": "Fitness",
-	"0x10ee1f26": "Highroller",
-	"0xc7cd04f0": "Shopping",
-	"0xafab26e8": "Sports",
-	"0xfa3d2fd7": "Survivalist",
+	"0x10ee1f26": "Shopping",
+	"0xc7cd04f0": "Sports",
+	"0xafab26e8": "Survival",
+	"0xfa3d2fd7": "Vehicle",
 }
 
 // KnownVehicleNames maps common observed GTA VI vehicle model hashes to readable names.
@@ -131,16 +184,50 @@ var KnownVehicleNames = map[uint32]string{
 	0xbc658dd9: "Police Riot",
 }
 
-// RiskyAircraftModels lists aircraft hashes known to cause phone/garage quirks on PS5.
+// RiskyAircraftModels lists all known GTA VI aircraft model & item hashes (known to cause phone/garage quirks on PS5).
 var RiskyAircraftModels = map[uint32]bool{
-	0x609e6002: true, // Mallard
-	0x97f01789: true, // P-996 LAZER
-	0xc4132b34: true, // Valkyrie
+	0x05071b2d: true, // duster2 (300-H)
 	0x10b20896: true, // Buzzard
+	0x1517d4d9: true, // polmav (Police Maverick)
+	0x15734375: true, // Swift
+	0x21a2e919: true, // Dodo
+	0x291879d0: true, // Streamer 216-C
+	0x2a54c47d: true, // supervolito
+	0x2a9f101a: true, // Maverick
+	0x2f03547b: true, // buzzard (model)
+	0x344e3dbf: true, // Duster
+	0x39d6779e: true, // duster (model)
+	0x42015956: true, // Sea Sparrow
+	0x5d8569f9: true, // Crake
+	0x609e6002: true, // Mallard
+	0x69e4eb10: true, // 020
+	0x76a6c58c: true, // 015A
+	0x8316534f: true, // 216cstreamer
+	0x8c75e61f: true, // 300-H
+	0x8e6971d3: true, // jet2 (015A model)
+	0x9403e517: true, // Nimbus
+	0x97e55d11: true, // mammatus
+	0x97f01789: true, // P-996 LAZER
+	0x99b9b00b: true, // Shamal
+	0x9d0450ca: true, // maverick (model)
+	0xa09e15fd: true, // valkyrie (model)
+	0xaae49679: true, // crake (model)
+	0xb2cf7250: true, // nimbus (model)
+	0xb39b0ae6: true, // lazer (model)
+	0xb79c1bf5: true, // shamal (model)
+	0xbf2e27ca: true, // SuperVolito
+	0xc4132b34: true, // Valkyrie
+	0xca495705: true, // dodo (model)
+	0xcb7d618d: true, // Mammatus
+	0xd4ae63d9: true, // seasparrow (model)
+	0xebc24df2: true, // swift (model)
 	0xf3f52084: true, // Cargobob
+	0xfcdd5efb: true, // Volatus
+	0xfcfcb68b: true, // cargobob (model)
 }
 
-// TeleportPresets provides named Leonida reference coordinates.
+// TeleportPresets provides verified/reference Leonida coordinates.
+// Note: vice-beach is directly observed from a real PS5 save; ocean-drive, leonida-key, and downtown are approximate reference coordinates.
 var TeleportPresets = map[string][3]float64{
 	"vice-beach":  {-1826.731445, 376.075958, 2.763506},
 	"ocean-drive": {-1650.0, 420.0, 5.0},
@@ -199,12 +286,16 @@ func asFloat64(v any) (float64, bool) {
 }
 
 func extractInt64Data(v any) []int64 {
-	m, ok := v.(map[string]any)
-	if !ok {
+	var arr []any
+	switch t := v.(type) {
+	case []any:
+		arr = t
+	case map[string]any:
+		arr, _ = t["$data"].([]any)
+	default:
 		return nil
 	}
-	arr, ok := m["$data"].([]any)
-	if !ok {
+	if arr == nil {
 		return nil
 	}
 	out := make([]int64, 0, len(arr))
@@ -229,12 +320,16 @@ func extractUint32Data(v any) []uint32 {
 }
 
 func extractFloat64Data(v any) []float64 {
-	m, ok := v.(map[string]any)
-	if !ok {
+	var arr []any
+	switch t := v.(type) {
+	case []any:
+		arr = t
+	case map[string]any:
+		arr, _ = t["$data"].([]any)
+	default:
 		return nil
 	}
-	arr, ok := m["$data"].([]any)
-	if !ok {
+	if arr == nil {
 		return nil
 	}
 	out := make([]float64, 0, len(arr))

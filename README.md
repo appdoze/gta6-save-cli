@@ -48,16 +48,17 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 
 ### Phase 2 — Money, Player, World & Cheats
 ```powershell
-.\bin\gta6lab.exe money --file .\SARC0000 --lucia-cash 20000 --jason-cash 20000 --savings 2000000 --bank 999999999 --apply
+# Note: --bank fills existing checking boxes/stacks up to their current container capacity (up to $999,999,999 ceiling if stacks exist)
+.\bin\gta6lab.exe money --file .\SARC0000 --lucia-cash 20000 --jason-cash 20000 --savings 2000000 --bank 1500000 --apply
 .\bin\gta6lab.exe money --file .\SARC0000 --max --apply
-.\bin\gta6lab.exe player --file .\SARC0000 --active jason --health 100 --armour 150 --relationship 100 --apply
-.\bin\gta6lab.exe world --file .\SARC0000 --time 18:30:00 --date 2026-12-02 --teleport "The Rusty Anchor" --reveal-map --apply
+.\bin\gta6lab.exe player --file .\SARC0000 --active jason --health 250 --armour 150 --relationship 100 --apply
+.\bin\gta6lab.exe world --file .\SARC0000 --time 18:30:00 --date 2026-12-02 --teleport "vice-beach" --reveal-map --apply
 .\bin\gta6lab.exe cheats --file .\SARC0000 --set cheats --apply
 ```
 
 ### Phase 3 — Armory, Consumables, Tools & Wardrobe
 ```powershell
-.\bin\gta6lab.exe armory --file .\SARC0000 --ammo-cap 999 --max-consumables --grant-tools --apply
+.\bin\gta6lab.exe armory --file .\SARC0000 --safe-ammo --max-consumables --grant-tools --apply
 .\bin\gta6lab.exe wardrobe --file .\SARC0000
 ```
 
@@ -108,7 +109,11 @@ Sync and query **all 7 GTA VI community sources** (`six.mics.dev`, `NotHGM/gta6-
 .\bin\gta6lab.exe catalog-search --hash 0xd3f59a5e
 
 # Launch the localhost-only REST JSON API (http://127.0.0.1:7286)
+# Auto-generates a per-session POST auth token (Authorization: Bearer <token> or X-GTA6Lab-Token) and blocks non-loopback browser Origins.
 .\bin\gta6lab.exe api-serve --listen 127.0.0.1:7286 --save .\SARC0000
 ```
-REST endpoints: `/api/v1/health`, `/api/v1/sources`, `POST /api/v1/sync`, `/api/v1/hash/{hash}`, `/api/v1/joaat?name=...`, `/api/v1/search?q=&category=`, `/api/v1/sections`, `/api/v1/vehicles`, `/api/v1/vehicle-builds`, `/api/v1/weapons`, `/api/v1/cheats`, `/api/v1/consumables`, `/api/v1/trophies`, `/api/v1/fog-regions`, `/api/v1/garments`, `/api/v1/outfits`, `/api/v1/places`, `/api/v1/explorer`, `/api/v1/save/inspect`, `/api/v1/save/doctor`, `/api/v1/save/blocks`, `/api/v1/save/garage`, `POST /api/v1/save/recipe`.
+REST endpoints: `/api/v1/health`, `/api/v1/sources`, `POST /api/v1/sync`, `/api/v1/hash/{hash}`, `/api/v1/joaat?name=...`, `/api/v1/search?q=&category=`, `/api/v1/sections`, `/api/v1/vehicles`, `/api/v1/vehicle-builds`, `/api/v1/weapons`, `/api/v1/cheats`, `/api/v1/consumables`, `/api/v1/trophies`, `/api/v1/fog-regions`, `/api/v1/garments`, `/api/v1/outfits`, `/api/v1/places`, `/api/v1/explorer`, `/api/v1/save/inspect`, `/api/v1/save/doctor`, `/api/v1/save/blocks`, `/api/v1/save/garage`, `POST /api/v1/save/recipe`, `POST /api/v1/save/preset`, `POST /api/v1/save/reveal-map`, `POST /api/v1/save/consumables`, `POST /api/v1/save/add-car`.
+
+## License & Attribution
+- SPDX-License-Identifier: `GPL-3.0-or-later` (see [NOTICE](NOTICE) for upstream GTA VI community data attributions and licensing).
 

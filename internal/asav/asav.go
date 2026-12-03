@@ -180,18 +180,11 @@ func Decrypt(raw []byte, keys Keys) ([]byte, *Info, error) {
 	plain := make([]byte, len(payload))
 	copy(plain, payload)
 	if info.Encrypted {
-		if len(plain) == 0 || len(plain)%aes.BlockSize != 0 {
-			return nil, info, fmt.Errorf("encrypted ASAV payload length %d is not a multiple of 16", len(plain))
-		}
 		blk, err := aes.NewCipher(keys.AESKey)
 		if err != nil {
 			return nil, info, err
 		}
-		cipher.NewCBCDecrypter(blk, keys.AESIV).CryptBlocks(plain, plain)
-		unpadded, err := unpadPKCS7(plain)
-		if err == nil {
-			plain = unpadded
-		}
+		cipher.NewCTR(blk, keys.AESIV).XORKeyStream(plain, plain)
 	}
 	if info.Compressed {
 		decomp, err := DecompressLZ4Block(plain, int(info.JSAVSize))
@@ -203,7 +196,7 @@ func Decrypt(raw []byte, keys Keys) ([]byte, *Info, error) {
 	return plain, info, nil
 }
 
-// Encrypt re-compresses and re-encrypts edited JSAV bytes using an original ASAV template header and user-supplied keys.
+// Encrypt re-compresses and re-encrypts edited JSAV bytes using an original ASAV template header and user-supplied keys (AES-CTR).
 func Encrypt(jsavBytes, templateASAV []byte, keys Keys) ([]byte, error) {
 	info, err := Inspect(templateASAV)
 	if err != nil {
@@ -217,13 +210,12 @@ func Encrypt(jsavBytes, templateASAV []byte, keys Keys) ([]byte, error) {
 		payload = CompressLZ4Block(jsavBytes)
 	}
 	if info.Encrypted {
-		padded := padPKCS7(payload, aes.BlockSize)
 		blk, err := aes.NewCipher(keys.AESKey)
 		if err != nil {
 			return nil, err
 		}
-		enc := make([]byte, len(padded))
-		cipher.NewCBCEncrypter(blk, keys.AESIV).CryptBlocks(enc, padded)
+		enc := make([]byte, len(payload))
+		cipher.NewCTR(blk, keys.AESIV).XORKeyStream(enc, payload)
 		payload = enc
 	}
 

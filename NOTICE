@@ -1,0 +1,23 @@
+gta6-save-cli (gta6lab)
+SPDX-License-Identifier: GPL-3.0-or-later
+
+This project is licensed under the GNU General Public License v3.0 or later
+(https://www.gnu.org/licenses/gpl-3.0.txt) for compatibility with GPL-3.0
+upstream community datasets and save-format research referenced by its catalog
+and schema constants.
+
+Upstream Community Acknowledgements:
+- NotHGM / Save Garage (https://github.com/NotHGM/save-garage) — GPL-3.0
+  Save-schema research, PS5-safe caps, trophy/fog/consumables catalogs.
+- NotHGM / gta6-hash-database (https://github.com/NotHGM/gta6-hash-database) — MIT
+  JOAAT-32 hash database and community hash shards.
+- EizoVoid / GTA-VI-61-CheatCodes-Unlocker (https://github.com/Eizovoid/GTA-VI-61-CheatCodes-Unlocker) — GPL-3.0
+  61 story-mode cheat unlock item IDs and tracker mappings.
+- spk-c / ViceHex (https://github.com/spk-c/ViceHex) — MIT
+  Vehicle catalog and binary payload structure notes.
+- NeonTideVI / neon-tide (https://github.com/NeonTideVI/neon-tide)
+  Stock vehicle build specs and aircraft classifications.
+- six.mics.dev (https://six.mics.dev/)
+  GTA VI Explorer sitemap and mission/world reference data.
+
+No console or game decryption keys are bundled in this repository.

@@ -204,10 +204,16 @@ func Inspect(raw []byte, label string, full bool) (*Summary, error) {
 		parseInventory(body, platesByKey, full, &rep.Money, &rep.Inventory)
 	}
 
-	// 7. Tools
+	// 7. Tools (scan both unlock pages 0x6df5d2cf and 0x7f587594)
 	if full {
-		if body, ok, err := c.DecodeBlock(BlockToolsUnlock); err == nil && ok && body != nil {
-			rep.Tools = parseTools(body)
+		var unlockBodies []map[string]any
+		for _, blkH := range []uint32{BlockUnlockList0, BlockToolsUnlock} {
+			if body, ok, err := c.DecodeBlock(blkH); err == nil && ok && body != nil {
+				unlockBodies = append(unlockBodies, body)
+			}
+		}
+		if len(unlockBodies) > 0 {
+			rep.Tools = parseTools(unlockBodies...)
 		}
 	}
 
@@ -297,17 +303,52 @@ func parseInventory(inv map[string]any, plates map[uint32]string, full bool, mon
 			continue
 		}
 		if sub, ok := c["$0xfc8f2620"].(map[string]any); ok {
+			uids := extractInt64Data(sub["$0xb4bfeab1"])
 			items := extractUint32Data(sub["$0xbe8e255c"])
 			slots := extractUint32Data(sub["$0x12ae4287"])
 			amts := extractInt64Data(sub["$0xe3fead7a"])
 			parents := extractInt64Data(sub["$0xc5730137"])
+			reg := extractInt64Data(c["$0xd558e4da"])
+
+			// Resolve parentUID -> itemHash and parentUID -> parentRegisterIdx for accurate frozen-account detection
+			itemByUID := make(map[uint64]uint32, len(uids))
+			parentOfUID := make(map[uint64]int64, len(uids))
+			for i := 0; i < len(uids) && i < len(items); i++ {
+				itemByUID[uint64(uids[i])] = items[i]
+				if i < len(parents) {
+					parentOfUID[uint64(uids[i])] = parents[i]
+				}
+			}
+			isUnderFrozen := func(row int) bool {
+				if row >= len(parents) || len(reg) == 0 {
+					return false
+				}
+				p := parents[row]
+				for depth := 0; depth < 6; depth++ {
+					if p < 0 || int(p) >= len(reg) {
+						return false
+					}
+					pUID := uint64(reg[p])
+					if itemByUID[pUID] == FrozenParent {
+						return true
+					}
+					nextP, exists := parentOfUID[pUID]
+					if !exists || nextP == p {
+						return false
+					}
+					p = nextP
+				}
+				return false
+			}
+
 			n := min3(len(items), len(slots), len(amts))
 			for i := 0; i < n; i++ {
 				if items[i] != ItemMoneyCat {
 					continue
 				}
-				if i < len(parents) && parents[i] >= 0 && int(parents[i]) < len(items) && items[parents[i]] == FrozenParent && amts[i] > 0 {
+				if amts[i] > 0 && isUnderFrozen(i) {
 					money.FrozenAccount = true
+					continue
 				}
 				switch {
 				case slots[i] == SlotCash && idx == 0:
@@ -400,32 +441,16 @@ func readVehiclePlates(c *jsav.Container) map[uint32]string {
 			continue
 		}
 		blobInts := extractInt64Data(em["$0x08ccb621"])
-		if len(blobInts) < 20 {
+		if len(blobInts) < 54 {
 			continue
 		}
-		plateBytes := make([]byte, 8)
-		start := len(blobInts) - 20
-		printable := true
-		for i := 0; i < 8; i++ {
-			b := byte(blobInts[start+i] & 0xff)
-			if b == 0 {
-				b = ' '
-			}
-			if b < 32 || b > 126 {
-				printable = false
-				break
-			}
-			plateBytes[i] = b
+		blob := make([]byte, len(blobInts))
+		for i, v := range blobInts {
+			blob[i] = byte(v & 0xff)
 		}
-		if !printable {
+		plate, okPlate := extractVehicleBlobPlate(blob)
+		if !okPlate {
 			continue
-		}
-		plate := strings.TrimSpace(string(plateBytes))
-		if plate == "" {
-			continue
-		}
-		if k1, ok := asUint32(em["$0x5405a4f4"]); ok {
-			out[k1] = plate
 		}
 		if k2, ok := asUint32(em["$0x1b60404d"]); ok {
 			out[k2] = plate
@@ -434,16 +459,18 @@ func readVehiclePlates(c *jsav.Container) map[uint32]string {
 	return out
 }
 
-func parseTools(body map[string]any) []ToolStatus {
-	hashes := extractUint32Data(body["$0xc17a88eb"])
-	states := extractInt64Data(body["$0xd681b464"])
-	stateByHash := make(map[uint32]int64, len(hashes))
-	n := len(hashes)
-	if len(states) < n {
-		n = len(states)
-	}
-	for i := 0; i < n; i++ {
-		stateByHash[hashes[i]] = states[i]
+func parseTools(bodies ...map[string]any) []ToolStatus {
+	stateByHash := make(map[uint32]int64)
+	for _, body := range bodies {
+		hashes := extractUint32Data(body["$0xc17a88eb"])
+		states := extractInt64Data(body["$0xd681b464"])
+		n := len(hashes)
+		if len(states) < n {
+			n = len(states)
+		}
+		for i := 0; i < n; i++ {
+			stateByHash[hashes[i]] = states[i]
+		}
 	}
 	out := make([]ToolStatus, 0, len(KnownTools))
 	for _, kt := range KnownTools {
@@ -452,7 +479,7 @@ func parseTools(body map[string]any) []ToolStatus {
 			Hash:    fmt.Sprintf("0x%08x", kt.Hash),
 			Name:    kt.Name,
 			State:   st,
-			Granted: st != 0,
+			Granted: (st & 2) != 0,
 		})
 	}
 	return out
@@ -495,33 +522,33 @@ func parseChallenges(body map[string]any) []ChallengeSet {
 
 func findDuplicateInventoryUIDs(inv map[string]any) []int64 {
 	containers, ok := inv["$0x789bdd41"].([]any)
-	if !ok || len(containers) < 2 {
+	if !ok || len(containers) == 0 {
 		return nil
 	}
-	c0, ok0 := containers[0].(map[string]any)
-	c1, ok1 := containers[1].(map[string]any)
-	if !ok0 || !ok1 {
-		return nil
-	}
-	sub0, ok0 := c0["$0xfc8f2620"].(map[string]any)
-	sub1, ok1 := c1["$0xfc8f2620"].(map[string]any)
-	if !ok0 || !ok1 {
-		return nil
-	}
-	u0 := extractInt64Data(sub0["$0xb4bfeab1"])
-	u1 := extractInt64Data(sub1["$0xb4bfeab1"])
-	seen0 := make(map[int64]bool, len(u0))
-	for _, u := range u0 {
-		if u != 0 {
-			seen0[u] = true
-		}
-	}
-	seenDup := make(map[int64]bool)
+	seen := make(map[uint64]bool)
+	seenDup := make(map[uint64]bool)
 	var dups []int64
-	for _, u := range u1 {
-		if u != 0 && seen0[u] && !seenDup[u] {
-			seenDup[u] = true
-			dups = append(dups, u)
+	for _, rawC := range containers {
+		cm, ok := rawC.(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, tkey := range inventoryTableKeys {
+			sub, ok := cm[tkey].(map[string]any)
+			if !ok {
+				continue
+			}
+			for _, u := range extractInt64Data(sub["$0xb4bfeab1"]) {
+				if u == 0 {
+					continue
+				}
+				k := uint64(u)
+				if seen[k] && !seenDup[k] {
+					seenDup[k] = true
+					dups = append(dups, u)
+				}
+				seen[k] = true
+			}
 		}
 	}
 	sort.Slice(dups, func(i, j int) bool { return dups[i] < dups[j] })

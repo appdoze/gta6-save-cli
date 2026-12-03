@@ -55,4 +55,23 @@ func TestLZ4AndASAVRoundTrip(t *testing.T) {
 	if info.Title != "Watch It" || info.Slot != "SARC0006" || !bytes.Equal(dec, payload) {
 		t.Fatalf("ASAV round-trip mismatch: info=%+v", info)
 	}
+
+	// Verify AES-CTR handles non-block-aligned uncompressed payloads cleanly (no PKCS7 padding)
+	tplRaw := make([]byte, HeaderSize)
+	copy(tplRaw[0:4], "ASAV")
+	binary.LittleEndian.PutUint32(tplRaw[4:8], 1)
+	binary.LittleEndian.PutUint32(tplRaw[12:16], FlagEncrypted) // encrypted only, uncompressed
+	binary.LittleEndian.PutUint32(tplRaw[20:24], HeaderSize)
+	oddPlain := []byte("JSAV-odd-length-19!")
+	encOdd, err := Encrypt(oddPlain, tplRaw, keys)
+	if err != nil {
+		t.Fatalf("CTR Encrypt odd length failed: %v", err)
+	}
+	if len(encOdd) != HeaderSize+len(oddPlain)+TrailerSize {
+		t.Fatalf("expected unpadded AES-CTR output length %d, got %d", HeaderSize+len(oddPlain)+TrailerSize, len(encOdd))
+	}
+	decOdd, _, err := Decrypt(encOdd, keys)
+	if err != nil || !bytes.Equal(decOdd, oddPlain) {
+		t.Fatalf("CTR Decrypt odd length failed: err=%v got=%q", err, string(decOdd))
+	}
 }

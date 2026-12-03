@@ -4,19 +4,22 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"gta6-save-cli/internal/jsav"
 )
 
 // WorldEdit specifies optional world clock, date, teleport coordinates, and Fog of War edits.
 type WorldEdit struct {
-	TimeStr   string // "HH:MM:SS"
-	DateStr   string // "YYYY-MM-DD"
-	Teleport  string // "x,y,z" or preset name
-	FogDonor  []byte // optional donor JSAV bytes whose 0x6ac593ca FogOfWar block will be transplanted
+	TimeStr  string // "HH:MM[:SS]"
+	DateStr  string // "YYYY-MM-DD"
+	Teleport string // "x,y,z" or preset name
+	FogDonor []byte // optional donor JSAV bytes whose 0x6ac593ca FogOfWar block will be transplanted
 }
 
-// EditWorld surgically modifies world clock/date, coordinates, and optional Fog of War donor block.
+// EditWorld surgically modifies all 3 world clock/date copies (SimpleVariables 0x765fb4e3,
+// Persistence 0x5399d3f4, and ScriptInitialSpawn 0xec2a7ce9 LastTimeOfDay), teleport coordinates,
+// and optional Fog of War donor block.
 func EditWorld(raw []byte, req WorldEdit) ([]byte, []string, error) {
 	c, err := jsav.Parse(raw)
 	if err != nil {
@@ -25,78 +28,128 @@ func EditWorld(raw []byte, req WorldEdit) ([]byte, []string, error) {
 	replacements := map[uint32][]byte{}
 	var actions []string
 
-	// 1. Clock / Date (block 0x765fb4e3)
+	// 1. Clock / Date (sync SimpleVariables 0x765fb4e3 + Persistence 0x5399d3f4 + ScriptInitialSpawn 0xec2a7ce9)
 	if req.TimeStr != "" || req.DateStr != "" {
-		blkBytes, ok := c.BlockBytes(BlockWorldClock)
-		if !ok {
+		if _, ok := c.BlockBytes(BlockWorldClock); !ok {
 			return nil, nil, fmt.Errorf("world clock block 0x765fb4e3 missing")
 		}
-		ent, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockWorldClock))
-		cur := blkBytes
+		clockBody, _, _ := c.DecodeBlock(BlockWorldClock)
+		curYr, _ := asInt64(clockBody["$0x9ebbbabf"])
+		curMo0, _ := asInt64(clockBody["$0xbb64a995"])
+		curDy, _ := asInt64(clockBody["$0xdbcb068b"])
+		curHr, _ := asInt64(clockBody["$0xc8893d05"])
+		curMn, _ := asInt64(clockBody["$0xfb8c5018"])
+		curSc, _ := asInt64(clockBody["$0xae65d6cb"])
+
+		yr, mo, dy := int(curYr), int(curMo0)+1, int(curDy)
+		hh, mm, ss := int(curHr), int(curMn), int(curSc)
+
+		var timeEdits, dateEdits []struct {
+			k string
+			v int
+		}
 		if req.TimeStr != "" {
 			parts := strings.Split(strings.TrimSpace(req.TimeStr), ":")
 			if len(parts) < 2 || len(parts) > 3 {
 				return nil, nil, fmt.Errorf("time must be HH:MM or HH:MM:SS (got %q)", req.TimeStr)
 			}
-			hh, err1 := strconv.Atoi(parts[0])
-			mm, err2 := strconv.Atoi(parts[1])
-			ss := 0
-			var err3 error
+			var err1, err2, err3 error
+			hh, err1 = strconv.Atoi(parts[0])
+			mm, err2 = strconv.Atoi(parts[1])
+			ss = 0
 			if len(parts) == 3 {
 				ss, err3 = strconv.Atoi(parts[2])
 			}
 			if err1 != nil || err2 != nil || err3 != nil || hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59 {
 				return nil, nil, fmt.Errorf("invalid time %q", req.TimeStr)
 			}
-			for _, kv := range []struct {
+			timeEdits = []struct {
 				k string
 				v int
 			}{
 				{"$0xc8893d05", hh},
 				{"$0xfb8c5018", mm},
 				{"$0xae65d6cb", ss},
-			} {
-				p := jsav.ExpandBlockPath(ent, cur, kv.k)
-				cur, _, _, err = jsav.EditJSONPath(cur, p, strconv.Itoa(kv.v), false)
-				if err != nil {
-					return nil, nil, err
-				}
 			}
-			actions = append(actions, fmt.Sprintf("world time -> %02d:%02d:%02d", hh, mm, ss))
 		}
 		if req.DateStr != "" {
 			parts := strings.Split(strings.TrimSpace(req.DateStr), "-")
 			if len(parts) != 3 {
 				return nil, nil, fmt.Errorf("date must be YYYY-MM-DD (got %q)", req.DateStr)
 			}
-			yr, err1 := strconv.Atoi(parts[0])
-			mo, err2 := strconv.Atoi(parts[1])
-			dy, err3 := strconv.Atoi(parts[2])
-			if err1 != nil || err2 != nil || err3 != nil || yr < 1990 || yr > 2100 || mo < 1 || mo > 12 || dy < 1 || dy > 31 {
+			var err1, err2, err3 error
+			yr, err1 = strconv.Atoi(parts[0])
+			mo, err2 = strconv.Atoi(parts[1])
+			dy, err3 = strconv.Atoi(parts[2])
+			if err1 != nil || err2 != nil || err3 != nil || yr < 1900 || yr > 2100 || mo < 1 || mo > 12 || dy < 1 || dy > 31 {
 				return nil, nil, fmt.Errorf("invalid date %q", req.DateStr)
 			}
-			for _, kv := range []struct {
+			checkDate := time.Date(yr, time.Month(mo), dy, 0, 0, 0, 0, time.UTC)
+			if checkDate.Year() != yr || int(checkDate.Month()) != mo || checkDate.Day() != dy {
+				return nil, nil, fmt.Errorf("non-existent calendar date %q", req.DateStr)
+			}
+			dateEdits = []struct {
 				k string
 				v int
 			}{
 				{"$0x9ebbbabf", yr},
 				{"$0xbb64a995", mo - 1}, // 0-based month in GTA VI
 				{"$0xdbcb068b", dy},
-			} {
+			}
+		}
+
+		allClockEdits := append(timeEdits, dateEdits...)
+		// Apply to SimpleVariables (0x765fb4e3) and Persistence mirror (0x5399d3f4)
+		for _, blkHash := range []uint32{BlockWorldClock, BlockWorldPersist} {
+			bb, has := c.BlockBytes(blkHash)
+			if !has {
+				if blkHash == BlockWorldClock {
+					return nil, nil, fmt.Errorf("world clock block 0x%08x missing", blkHash)
+				}
+				continue
+			}
+			ent, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", blkHash))
+			cur := bb
+			for _, kv := range allClockEdits {
 				p := jsav.ExpandBlockPath(ent, cur, kv.k)
-				cur, _, _, err = jsav.EditJSONPath(cur, p, strconv.Itoa(kv.v), false)
-				if err != nil {
-					return nil, nil, err
+				nextCur, _, _, eErr := jsav.EditJSONPath(cur, p, strconv.Itoa(kv.v), false)
+				if eErr != nil {
+					if blkHash == BlockWorldClock {
+						return nil, nil, eErr
+					}
+					cur = nil
+					break
+				}
+				cur = nextCur
+			}
+			if cur != nil {
+				replacements[blkHash] = cur
+			}
+		}
+
+		// Sync ScriptInitialSpawn.LastTimeOfDay (0xec2a7ce9.$0x45a134ec.$0xdee94c27.$0x98775f68) as Unix epoch UTC
+		if yr >= 1970 && mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31 {
+			if spawnBytes, hasSpawn := c.BlockBytes(BlockInitialSpawn); hasSpawn {
+				epoch := time.Date(yr, time.Month(mo), dy, hh, mm, ss, 0, time.UTC).Unix()
+				spawnEnt, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockInitialSpawn))
+				sp := jsav.ExpandBlockPath(spawnEnt, spawnBytes, "$0x45a134ec.$0xdee94c27.$0x98775f68")
+				if newSpawn, _, _, sErr := jsav.EditJSONPath(spawnBytes, sp, strconv.FormatInt(epoch, 10), false); sErr == nil {
+					replacements[BlockInitialSpawn] = newSpawn
 				}
 			}
-			actions = append(actions, fmt.Sprintf("world date -> %04d-%02d-%02d", yr, mo, dy))
 		}
-		replacements[BlockWorldClock] = cur
+
+		if req.TimeStr != "" {
+			actions = append(actions, fmt.Sprintf("world time -> %02d:%02d:%02d (synced clock mirrors)", hh, mm, ss))
+		}
+		if req.DateStr != "" {
+			actions = append(actions, fmt.Sprintf("world date -> %04d-%02d-%02d (synced clock mirrors)", yr, mo, dy))
+		}
 	}
 
 	// 2. Teleport coords (block 0xe528fe31.$0x0c928991)
 	if req.Teleport != "" {
-		coords, err := parseCoordsOrPreset(req.Teleport)
+		coords, isApprox, err := parseCoordsOrPreset(req.Teleport)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -121,7 +174,11 @@ func EditWorld(raw []byte, req WorldEdit) ([]byte, []string, error) {
 			}
 		}
 		replacements[BlockActivePed] = cur
-		actions = append(actions, fmt.Sprintf("teleport coords -> (%.3f, %.3f, %.3f)", coords[0], coords[1], coords[2]))
+		note := ""
+		if isApprox {
+			note = " (warning: reference Z height is approximate; verify in-game)"
+		}
+		actions = append(actions, fmt.Sprintf("teleport coords -> (%.3f, %.3f, %.3f)%s", coords[0], coords[1], coords[2], note))
 	}
 
 	// 3. Fog of War transplant from donor save
@@ -148,22 +205,22 @@ func EditWorld(raw []byte, req WorldEdit) ([]byte, []string, error) {
 	return rebuilt, actions, nil
 }
 
-func parseCoordsOrPreset(s string) ([3]float64, error) {
+func parseCoordsOrPreset(s string) ([3]float64, bool, error) {
 	key := strings.ToLower(strings.TrimSpace(s))
 	if preset, ok := TeleportPresets[key]; ok {
-		return preset, nil
+		return preset, key != "vice-beach", nil
 	}
 	parts := strings.Split(strings.TrimSpace(s), ",")
 	if len(parts) != 3 {
-		return [3]float64{}, fmt.Errorf("teleport must be 'x,y,z' or preset (vice-beach, ocean-drive, leonida-key, downtown); got %q", s)
+		return [3]float64{}, false, fmt.Errorf("teleport must be 'x,y,z' or preset (vice-beach, ocean-drive, leonida-key, downtown); got %q", s)
 	}
 	var out [3]float64
 	for i := 0; i < 3; i++ {
 		v, err := strconv.ParseFloat(strings.TrimSpace(parts[i]), 64)
 		if err != nil {
-			return [3]float64{}, fmt.Errorf("invalid coordinate %q: %w", parts[i], err)
+			return [3]float64{}, false, fmt.Errorf("invalid coordinate %q: %w", parts[i], err)
 		}
 		out[i] = v
 	}
-	return out, nil
+	return out, false, nil
 }

@@ -285,23 +285,48 @@ func (c *Catalog) loadConsumablesPy(path string) {
 	}
 }
 
-var reTrophyEntry = regexp.MustCompile(`_n\(\s*'([^']+)'\s*,\s*'((?:\\'|[^'])+)'\s*,\s*(PLATINUM|GOLD|SILVER|BRONZE)\s*,\s*'((?:\\'|[^'])+)'\s*,\s*'([^']+)'([^)]*)\)`)
+var reTrophyLine = regexp.MustCompile(`_(n|s)\(\s*'([^']+)'\s*,\s*(?:'((?:\\'|[^'])+)'|"((?:\\"|[^"])+)")\s*,\s*(PLATINUM|GOLD|SILVER|BRONZE)\s*,\s*(?:'((?:\\'|[^'])+)'|"((?:\\"|[^"])+)")\s*,\s*(.+)\)\s*,?\s*$`)
 
-// loadTrophiesPy parses Save Garage's trophydata.py TROPHIES tuple (55 GTA VI trophies).
+// loadTrophiesPy parses Save Garage's trophydata.py TROPHIES tuple (all 55 GTA VI trophies: both _n and _s entries).
 func (c *Catalog) loadTrophiesPy(path string) {
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return
 	}
-	matches := reTrophyEntry.FindAllStringSubmatch(string(data), -1)
-	for _, m := range matches {
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		m := reTrophyLine.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		name := m[3]
+		if name == "" {
+			name = m[4]
+		}
+		desc := m[6]
+		if desc == "" {
+			desc = m[7]
+		}
+		rest := m[8]
+		cat := "settable"
+		if m[1] == "n" {
+			if rm := reQuotedStr.FindStringSubmatch(rest); rm != nil {
+				cat = rm[1]
+			}
+		} else {
+			if rm := reQuotedStr.FindStringSubmatch(rest); rm != nil {
+				cat = rm[1]
+			}
+		}
 		c.Trophies = append(c.Trophies, TrophySpec{
-			ID:          m[1],
-			Name:        strings.ReplaceAll(m[2], `\'`, `'`),
-			Grade:       strings.ToLower(m[3]),
-			Description: strings.ReplaceAll(m[4], `\'`, `'`),
-			Category:    m[5],
-			Hidden:      strings.Contains(m[6], "hidden=True"),
+			ID:          m[2],
+			Name:        strings.ReplaceAll(strings.ReplaceAll(name, `\'`, `'`), `\"`, `"`),
+			Grade:       strings.ToLower(m[5]),
+			Description: strings.ReplaceAll(strings.ReplaceAll(desc, `\'`, `'`), `\"`, `"`),
+			Category:    cat,
+			Hidden:      strings.Contains(rest, "hidden=True"),
 			Source:      "savegarage",
 		})
 	}

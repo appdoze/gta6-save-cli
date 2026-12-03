@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -13,6 +14,9 @@ import (
 )
 
 var backupSeq uint64
+
+// Exact suffix after "<base>." for a timestamped snapshot: YYYYMMDDTHHMMSS.NNNNNNNNNZ_NNNN.bak
+var reTimestampBakSuffix = regexp.MustCompile(`^\d{8}T\d{6}\.\d{9}Z_\d{4,}\.bak$`)
 
 // BackupInfo describes one .orig.bak or timestamped .bak snapshot next to a save file.
 type BackupInfo struct {
@@ -39,6 +43,18 @@ func CreateBackup(filePath string, original []byte) (string, error) {
 		return "", fmt.Errorf("create backup: %w", err)
 	}
 	return bakPath, nil
+}
+
+// createRedoBackup saves pre-undo contents with a .redo.bak suffix so repeated undos step
+// backward through history instead of bouncing back and forth.
+func createRedoBackup(filePath string, current []byte) (string, error) {
+	seq := atomic.AddUint64(&backupSeq, 1)
+	ts := time.Now().UTC().Format("20060102T150405.000000000Z")
+	redoPath := fmt.Sprintf("%s.%s_%04d.redo.bak", filePath, ts, seq)
+	if err := AtomicWrite(redoPath, current); err != nil {
+		return "", fmt.Errorf("create redo backup: %w", err)
+	}
+	return redoPath, nil
 }
 
 // AtomicWrite writes data to a temporary sibling file and atomically renames it into place.
@@ -83,7 +99,24 @@ func AtomicWrite(dst string, data []byte) error {
 	return nil
 }
 
-// ListBackups lists .orig.bak and timestamped .bak snapshots for filePath, newest first.
+// isBackupForBase checks strictly whether fileName is an .orig.bak or timestamped .bak for base.
+// Prevents "SARC0000" from ever matching "SARC0000.jsav.<ts>.bak".
+func isBackupForBase(base, fileName string) (isOrig bool, ok bool) {
+	prefix := base + "."
+	if !strings.HasPrefix(fileName, prefix) {
+		return false, false
+	}
+	suffix := fileName[len(prefix):]
+	if suffix == "orig.bak" {
+		return true, true
+	}
+	if reTimestampBakSuffix.MatchString(suffix) {
+		return false, true
+	}
+	return false, false
+}
+
+// ListBackups lists .orig.bak and timestamped .bak snapshots strictly matching filePath, newest first.
 func ListBackups(filePath string) ([]BackupInfo, error) {
 	dir := filepath.Dir(filePath)
 	base := filepath.Base(filePath)
@@ -91,14 +124,14 @@ func ListBackups(filePath string) ([]BackupInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	prefix := base + "."
 	var out []BackupInfo
 	for _, e := range ents {
 		if e.IsDir() {
 			continue
 		}
 		name := e.Name()
-		if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".bak") {
+		isOrig, ok := isBackupForBase(base, name)
+		if !ok {
 			continue
 		}
 		full := filepath.Join(dir, name)
@@ -110,7 +143,7 @@ func ListBackups(filePath string) ([]BackupInfo, error) {
 		out = append(out, BackupInfo{
 			Name:   name,
 			Path:   full,
-			IsOrig: name == base+".orig.bak",
+			IsOrig: isOrig,
 			Size:   int64(len(data)),
 			SHA256: hex.EncodeToString(sum[:]),
 		})
@@ -125,6 +158,8 @@ func ListBackups(filePath string) ([]BackupInfo, error) {
 }
 
 // RestoreBackup restores the newest .bak (or .orig.bak when restoreOrig is true) to filePath.
+// Works even if filePath was deleted; archives pre-undo contents to .redo.bak and removes the
+// consumed timestamped snapshot so calling undo twice steps cleanly backward through history.
 func RestoreBackup(filePath string, restoreOrig, apply bool) (BackupInfo, string, error) {
 	baks, err := ListBackups(filePath)
 	if err != nil {
@@ -150,20 +185,25 @@ func RestoreBackup(filePath string, restoreOrig, apply bool) (BackupInfo, string
 	if !apply {
 		return *chosen, "", nil
 	}
-	cur, err := os.ReadFile(filePath)
-	if err != nil {
-		return BackupInfo{}, "", err
-	}
-	safetyBak, err := CreateBackup(filePath, cur)
-	if err != nil {
-		return BackupInfo{}, "", err
-	}
 	restored, err := os.ReadFile(chosen.Path)
 	if err != nil {
 		return BackupInfo{}, "", err
 	}
+	var safetyBak string
+	if cur, readErr := os.ReadFile(filePath); readErr == nil {
+		safetyBak, err = createRedoBackup(filePath, cur)
+		if err != nil {
+			return BackupInfo{}, "", err
+		}
+	} else if !os.IsNotExist(readErr) {
+		return BackupInfo{}, "", readErr
+	}
 	if err := AtomicWrite(filePath, restored); err != nil {
 		return BackupInfo{}, "", err
+	}
+	// Consume non-orig snapshot after successful restore so a second undo steps to the prior snapshot
+	if !chosen.IsOrig {
+		_ = os.Remove(chosen.Path)
 	}
 	return *chosen, safetyBak, nil
 }
