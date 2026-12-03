@@ -75,7 +75,7 @@ func AddStockVehicle(raw []byte, spec StockVehicleInput, allowAircraft, allowUnc
 
 	blkBytes, _ := c.BlockBytes(BlockInventory)
 	ent, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockInventory))
-	cur, err := appendVehicleRow(ent, blkBytes, vsub, len(models), tplIdx, rowOverrides)
+	cur, err := appendVehicleRow(ent, blkBytes, containers[0].(map[string]any), vsub, len(models), tplIdx, rowOverrides)
 	if err != nil {
 		return nil, "", err
 	}
@@ -133,7 +133,7 @@ func ImportVehicleDonor(raw []byte, donor *VehicleDonor, allowAircraft bool) ([]
 
 	blkBytes, _ := c.BlockBytes(BlockInventory)
 	ent, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockInventory))
-	curInv, err := appendVehicleRow(ent, blkBytes, vsub, len(models), 0, overrides)
+	curInv, err := appendVehicleRow(ent, blkBytes, containers[0].(map[string]any), vsub, len(models), 0, overrides)
 	if err != nil {
 		return nil, "", err
 	}
@@ -192,7 +192,7 @@ func nextFreeInventoryUID(inv map[string]any) int64 {
 	return maxU
 }
 
-func appendVehicleRow(ent jsav.BlockEntry, blkBytes []byte, vsub map[string]any, rowCount, tplIdx int, overrides map[string]int64) ([]byte, error) {
+func appendVehicleRow(ent jsav.BlockEntry, blkBytes []byte, inv0, vsub map[string]any, rowCount, tplIdx int, overrides map[string]int64) ([]byte, error) {
 	keys := make([]string, 0, len(vsub))
 	for k := range vsub {
 		keys = append(keys, k)
@@ -200,6 +200,24 @@ func appendVehicleRow(ent jsav.BlockEntry, blkBytes []byte, vsub map[string]any,
 	sort.Strings(keys)
 	cur := blkBytes
 	for _, k := range keys {
+		if rawArr, isRaw := vsub[k].([]any); isRaw && len(rawArr) == rowCount {
+			var defElem any
+			if tplIdx >= 0 && tplIdx < len(rawArr) {
+				defElem = rawArr[tplIdx]
+			}
+			nextArr := append(append([]any(nil), rawArr...), defElem)
+			enc, mErr := json.Marshal(nextArr)
+			if mErr != nil {
+				return nil, fmt.Errorf("marshal vehicle raw col %s: %w", k, mErr)
+			}
+			p := jsav.ExpandBlockPath(ent, cur, fmt.Sprintf("$0x789bdd41.0.$0x6ebbccb1.%s", k))
+			var err error
+			cur, _, _, err = jsav.EditJSONPath(cur, p, string(enc), false)
+			if err != nil {
+				return nil, fmt.Errorf("append vehicle raw col %s: %w", k, err)
+			}
+			continue
+		}
 		colMap, ok := vsub[k].(map[string]any)
 		if !ok {
 			continue
@@ -234,6 +252,22 @@ func appendVehicleRow(ent jsav.BlockEntry, blkBytes []byte, vsub map[string]any,
 		cur, _, _, err = jsav.EditJSONPath(cur, p, repJSON, false)
 		if err != nil {
 			return nil, fmt.Errorf("append vehicle col %s: %w", k, err)
+		}
+	}
+	if idxNode, hasIdx := inv0["$0xabb1e011"]; hasIdx {
+		oldIdx := extractInt64Data(idxNode)
+		if len(oldIdx) > 0 {
+			newIdx := append(append([]int64(nil), oldIdx...), (int64(rowCount)<<4)|2)
+			idxPath := "$0x789bdd41.0.$0xabb1e011.$data"
+			if _, isArr := idxNode.([]any); isArr {
+				idxPath = "$0x789bdd41.0.$0xabb1e011"
+			}
+			p := jsav.ExpandBlockPath(ent, cur, idxPath)
+			var err error
+			cur, _, _, err = jsav.EditJSONPath(cur, p, formatInt64ArrayJSON(newIdx), false)
+			if err != nil {
+				return nil, fmt.Errorf("append master item index: %w", err)
+			}
 		}
 	}
 	return cur, nil

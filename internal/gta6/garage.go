@@ -1,6 +1,7 @@
 package gta6
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -150,7 +151,7 @@ func RemoveVehicles(raw []byte, indices []int) ([]byte, []string, error) {
 		return raw, nil, nil
 	}
 
-	// Edit every parallel $data array inside $0x6ebbccb1 in deterministic key order
+	// Edit every parallel column inside $0x6ebbccb1 (both wrapped $data dicts and raw JSON arrays) in deterministic key order
 	keys := make([]string, 0, len(vsub))
 	for k := range vsub {
 		keys = append(keys, k)
@@ -161,6 +162,24 @@ func RemoveVehicles(raw []byte, indices []int) ([]byte, []string, error) {
 	ent, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockInventory))
 	cur := blkBytes
 	for _, k := range keys {
+		if rawArr, isRaw := vsub[k].([]any); isRaw && len(rawArr) == len(models) {
+			kept := make([]any, 0, len(models)-len(delSet))
+			for i, elem := range rawArr {
+				if !delSet[i] {
+					kept = append(kept, elem)
+				}
+			}
+			enc, mErr := json.Marshal(kept)
+			if mErr != nil {
+				return nil, nil, fmt.Errorf("marshal vehicle raw col %s: %w", k, mErr)
+			}
+			p := jsav.ExpandBlockPath(ent, cur, fmt.Sprintf("$0x789bdd41.0.$0x6ebbccb1.%s", k))
+			cur, _, _, err = jsav.EditJSONPath(cur, p, string(enc), false)
+			if err != nil {
+				return nil, nil, fmt.Errorf("remove vehicle raw col %s: %w", k, err)
+			}
+			continue
+		}
 		colMap, ok := vsub[k].(map[string]any)
 		if !ok {
 			continue
@@ -195,6 +214,46 @@ func RemoveVehicles(raw []byte, indices []int) ([]byte, []string, error) {
 		cur, _, _, err = jsav.EditJSONPath(cur, p, repJSON, false)
 		if err != nil {
 			return nil, nil, fmt.Errorf("remove vehicle col %s: %w", k, err)
+		}
+	}
+
+	// Update Lucia's master item index ($0xabb1e011): drop removed table-2 rows and compact remaining table-2 row indices
+	if inv0Map, ok := containers[0].(map[string]any); ok {
+		if idxNode, hasIdx := inv0Map["$0xabb1e011"]; hasIdx {
+			oldIdx := extractInt64Data(idxNode)
+			if len(oldIdx) > 0 {
+				newRowOf := make(map[int64]int64, len(models)-len(delSet))
+				var nr int64
+				for i := 0; i < len(models); i++ {
+					if !delSet[i] {
+						newRowOf[int64(i)] = nr
+						nr++
+					}
+				}
+				newIdx := make([]int64, 0, len(oldIdx)-len(delSet))
+				for _, entry := range oldIdx {
+					if (entry & 15) == 2 {
+						oldRow := entry >> 4
+						if delSet[int(oldRow)] {
+							continue
+						}
+						if mapped, exists := newRowOf[oldRow]; exists {
+							newIdx = append(newIdx, (mapped<<4)|2)
+							continue
+						}
+					}
+					newIdx = append(newIdx, entry)
+				}
+				idxPath := "$0x789bdd41.0.$0xabb1e011.$data"
+				if _, isArr := idxNode.([]any); isArr {
+					idxPath = "$0x789bdd41.0.$0xabb1e011"
+				}
+				p := jsav.ExpandBlockPath(ent, cur, idxPath)
+				cur, _, _, err = jsav.EditJSONPath(cur, p, formatInt64ArrayJSON(newIdx), false)
+				if err != nil {
+					return nil, nil, fmt.Errorf("update master item index: %w", err)
+				}
+			}
 		}
 	}
 

@@ -126,6 +126,8 @@ func RunDoctorParsed(c *jsav.Container) DoctorReport {
 				Repairable: "remove-aircraft",
 			})
 		}
+		// Verify parallel column lengths and master item index ($0xabb1e011) across all 5 tables
+		rep.Issues = append(rep.Issues, checkInventoryTableIntegrity(inv)...)
 	}
 
 	// Check Active Ped health bounds (in GTA VI, base health is 100..250 while capacity field is 0..100)
@@ -322,4 +324,79 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 	}
 
 	return cur, actions, nil
+}
+
+func checkInventoryTableIntegrity(inv map[string]any) []DoctorIssue {
+	var issues []DoctorIssue
+	containers, _ := inv["$0x789bdd41"].([]any)
+	tables := []string{"$0xfc8f2620", "$0x6ebbccb1", "$0xc500ddf4", "$0x9098d12e", "$0x1085013f"}
+	names := []string{"Lucia", "Jason"}
+	for ci, rawC := range containers {
+		cm, ok := rawC.(map[string]any)
+		if !ok {
+			continue
+		}
+		who := fmt.Sprintf("Inventory %d", ci)
+		if ci < len(names) {
+			who = names[ci]
+		}
+		expected := make(map[int64]bool)
+		for ti, tkey := range tables {
+			sub, ok := cm[tkey].(map[string]any)
+			if !ok {
+				continue
+			}
+			guids := extractInt64Data(sub["$0xb4bfeab1"])
+			n := len(guids)
+			for colKey, colVal := range sub {
+				var colLen int
+				switch v := colVal.(type) {
+				case []any:
+					colLen = len(v)
+				case map[string]any:
+					if arr, ok := v["$data"].([]any); ok {
+						colLen = len(arr)
+					} else {
+						continue
+					}
+				default:
+					continue
+				}
+				if colLen != n {
+					issues = append(issues, DoctorIssue{
+						ID:       "inventory_col_mismatch",
+						Severity: "error",
+						Message:  fmt.Sprintf("%s %s column %s length %d != GUID count %d", who, tkey, colKey, colLen, n),
+					})
+				}
+			}
+			for r := 0; r < n; r++ {
+				expected[(int64(r)<<4)|int64(ti+1)] = true
+			}
+		}
+		if idxNode, hasIdx := cm["$0xabb1e011"]; hasIdx {
+			idx := extractInt64Data(idxNode)
+			if len(idx) != len(expected) {
+				issues = append(issues, DoctorIssue{
+					ID:       "inventory_index_mismatch",
+					Severity: "error",
+					Message:  fmt.Sprintf("%s master item index has %d entries; tables have %d rows", who, len(idx), len(expected)),
+				})
+			} else {
+				seen := make(map[int64]bool, len(idx))
+				for _, v := range idx {
+					if seen[v] || !expected[v] {
+						issues = append(issues, DoctorIssue{
+							ID:       "inventory_index_mismatch",
+							Severity: "error",
+							Message:  fmt.Sprintf("%s master item index entry %d does not match its tables", who, v),
+						})
+						break
+					}
+					seen[v] = true
+				}
+			}
+		}
+	}
+	return issues
 }
