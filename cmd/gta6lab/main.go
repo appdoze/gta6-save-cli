@@ -36,7 +36,7 @@ Safety defaults:
 Commands:
   Phase 1 — Diagnostics, Doctor, Semantic Diff, Hash Lookup & Undo:
     gta6lab inspect     --file <save|zip> [--zip-entry <entry>] [--full]
-    gta6lab doctor      --file <save|zip> [--zip-entry <entry>] [--repair uids|health|money-caps|remove-aircraft|all] [--apply]
+    gta6lab doctor      --file <save|zip> [--zip-entry <entry>] [--repair uids|parents|health|money-caps|make-spendable|remove-aircraft|clear-cheat-flag|strip-trackers|strip-outfit-hiders|unlock-state15|reset-vest|all] [--apply]
     gta6lab diff        --a <save1> [--a-zip-entry <e>] --b <save2> [--b-zip-entry <e>]
     gta6lab hash        [--joaat <name>] [--hash <0x...>] [--find <text>] [--db <hashes.tsv>] [--max 50]
     gta6lab blocks      --file <save|zip> [--zip-entry <entry>] [--find <hash-or-text>]
@@ -215,7 +215,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 		file := fs.String("file", "", "Path to decoded GTA VI JSAV save or ZIP")
 		ze := fs.String("zip-entry", "", "Optional entry inside ZIP")
-		repair := fs.String("repair", "", "Comma-separated repairs: uids,health,money-caps,remove-aircraft,all")
+		repair := fs.String("repair", "", "Comma-separated repairs: uids, parents, health, money-caps, make-spendable, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all (all runs: uids, parents, health, money-caps)")
 		apply := fs.Bool("apply", false, "Commit repairs (default: dry-run preview)")
 		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
 			return code

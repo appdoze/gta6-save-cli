@@ -558,6 +558,7 @@ func checkInventoryTableIntegrity(inv map[string]any) []DoctorIssue {
 	containers, _ := inv["$0x789bdd41"].([]any)
 	names := []string{"Lucia", "Jason"}
 	globalLive := make(map[uint64]bool)
+	spPlayerGUIDs := make(map[uint64]bool)
 	for _, rawC := range containers {
 		cm, ok := rawC.(map[string]any)
 		if !ok {
@@ -565,8 +566,13 @@ func checkInventoryTableIntegrity(inv map[string]any) []DoctorIssue {
 		}
 		for _, tkey := range inventoryTableKeys {
 			if sub, ok := cm[tkey].(map[string]any); ok {
-				for _, u := range extractInt64Data(sub["$0xb4bfeab1"]) {
+				guids := extractInt64Data(sub["$0xb4bfeab1"])
+				items := extractUint32Data(sub["$0xbe8e255c"])
+				for r, u := range guids {
 					globalLive[uint64(u)] = true
+					if r < len(items) && items[r] == ItemSPPlayer && u != 0 {
+						spPlayerGUIDs[uint64(u)] = true
+					}
 				}
 			}
 		}
@@ -645,10 +651,15 @@ func checkInventoryTableIntegrity(inv map[string]any) []DoctorIssue {
 					if !ownLive[pUID] {
 						if globalLive[pUID] {
 							if !reportedCross {
+								repFlag := ""
+								if spPlayerGUIDs[pUID] {
+									repFlag = "parents"
+								}
 								issues = append(issues, DoctorIssue{
-									ID:       "inventory_parent_cross_char",
-									Severity: "error",
-									Message:  fmt.Sprintf("%s %s row %d parent UID %d belongs to another character's inventory (broken link)", who, tkey, r, reg[p]),
+									ID:         "inventory_parent_cross_char",
+									Severity:   "error",
+									Message:    fmt.Sprintf("%s %s row %d parent UID %d belongs to another character's inventory (broken link)", who, tkey, r, reg[p]),
+									Repairable: repFlag,
 								})
 								reportedCross = true
 							}
@@ -765,8 +776,32 @@ func countExcessBankStacks(inv map[string]any) int {
 	return extra
 }
 
-// repairUnusedParentEntries implements the R1 "parents" repair:
-// removes any unused entry from $0xd558e4da in Lucia & Jason inventories and renumbers $0xc5730137 across all 5 tables.
+// findSPPlayerRow locates the sp_player (ItemSPPlayer = 0x48c58e62) row inside one character's inventory.
+func findSPPlayerRow(cm map[string]any) (tableKey string, row int, uid int64, ok bool) {
+	for _, tkey := range inventoryTableKeys {
+		sub, okS := cm[tkey].(map[string]any)
+		if !okS {
+			continue
+		}
+		uids := extractInt64Data(sub["$0xb4bfeab1"])
+		items := extractUint32Data(sub["$0xbe8e255c"])
+		n := len(uids)
+		if len(items) < n {
+			n = len(items)
+		}
+		for r := 0; r < n; r++ {
+			if items[r] == ItemSPPlayer && uids[r] != 0 {
+				return tkey, r, uids[r], true
+			}
+		}
+	}
+	return "", -1, 0, false
+}
+
+// repairUnusedParentEntries implements the full R1 "parents" repair:
+//  1. Restores split sp_player (0x48c58e62) links when an older uids repair reassigned Jason's (or Lucia's)
+//     sp_player row UID while their $0xd558e4da still points at the shared sp_player UID from the other character.
+//  2. Removes any unused entry from $0xd558e4da in Lucia & Jason inventories and renumbers $0xc5730137 across all 5 tables.
 func repairUnusedParentEntries(raw []byte) ([]byte, []string, error) {
 	c, err := jsav.Parse(raw)
 	if err != nil {
@@ -783,6 +818,95 @@ func repairUnusedParentEntries(raw []byte) ([]byte, []string, error) {
 	var actions []string
 	names := []string{"Lucia", "Jason"}
 
+	// Step A (R1 second half): Restore broken cross-character sp_player (0x48c58e62) root links
+	if len(containers) >= 2 {
+		c0, ok0 := containers[0].(map[string]any)
+		c1, ok1 := containers[1].(map[string]any)
+		if ok0 && ok1 {
+			t0, r0, u0, f0 := findSPPlayerRow(c0)
+			t1, r1, u1, f1 := findSPPlayerRow(c1)
+			if f0 && f1 && u0 != u1 {
+				reg0 := extractInt64Data(c0["$0xd558e4da"])
+				reg1 := extractInt64Data(c1["$0xd558e4da"])
+				regHas := func(reg []int64, target int64) int {
+					for i, v := range reg {
+						if v == target {
+							return i
+						}
+					}
+					return -1
+				}
+				// Determine which character's sp_player row was reassigned away from the shared UID
+				fixChar, fixTable, fixRow, oldUID, targetUID := -1, "", -1, int64(0), int64(0)
+				if regHas(reg1, u0) >= 0 {
+					fixChar, fixTable, fixRow, oldUID, targetUID = 1, t1, r1, u1, u0
+				} else if regHas(reg0, u1) >= 0 {
+					fixChar, fixTable, fixRow, oldUID, targetUID = 0, t0, r0, u0, u1
+				}
+				if fixChar >= 0 {
+					cm := containers[fixChar].(map[string]any)
+					sub := cm[fixTable].(map[string]any)
+					uNode := sub["$0xb4bfeab1"]
+					uids := extractInt64Data(uNode)
+					uids[fixRow] = targetUID
+					uPath := fmt.Sprintf("$0x789bdd41.%d.%s.$0xb4bfeab1.$data", fixChar, fixTable)
+					if _, isArr := uNode.([]any); isArr {
+						uPath = fmt.Sprintf("$0x789bdd41.%d.%s.$0xb4bfeab1", fixChar, fixTable)
+					}
+					p := jsav.ExpandBlockPath(ent, cur, uPath)
+					cur, _, _, err = jsav.EditJSONPath(cur, p, formatInt64ArrayJSON(uids), false)
+					if err != nil {
+						return nil, nil, fmt.Errorf("repair parents inv[%d] sp_player UID: %w", fixChar, err)
+					}
+					// If fixChar's $0xd558e4da also had an entry for oldUID, redirect any rows referencing oldUID's index
+					// to targetUID's index so oldUID becomes unused and is cleanly pruned in Step B.
+					fixReg := extractInt64Data(cm["$0xd558e4da"])
+					oldRegIdx := regHas(fixReg, oldUID)
+					tgtRegIdx := regHas(fixReg, targetUID)
+					if oldRegIdx >= 0 && tgtRegIdx >= 0 && oldRegIdx != tgtRegIdx {
+						for _, tkey := range inventoryTableKeys {
+							tsub, okT := cm[tkey].(map[string]any)
+							if !okT {
+								continue
+							}
+							pNode, hasP := tsub["$0xc5730137"]
+							if !hasP {
+								continue
+							}
+							pidxs := extractInt64Data(pNode)
+							changed := false
+							for ri, pv := range pidxs {
+								if pv == int64(oldRegIdx) {
+									pidxs[ri] = int64(tgtRegIdx)
+									changed = true
+								}
+							}
+							if changed {
+								pPath := fmt.Sprintf("$0x789bdd41.%d.%s.$0xc5730137.$data", fixChar, tkey)
+								if _, isArr := pNode.([]any); isArr {
+									pPath = fmt.Sprintf("$0x789bdd41.%d.%s.$0xc5730137", fixChar, tkey)
+								}
+								pp := jsav.ExpandBlockPath(ent, cur, pPath)
+								cur, _, _, err = jsav.EditJSONPath(cur, pp, formatInt64ArrayJSON(pidxs), false)
+								if err != nil {
+									return nil, nil, fmt.Errorf("repair parents inv[%d] redirect %s: %w", fixChar, tkey, err)
+								}
+							}
+						}
+					}
+					who := names[fixChar]
+					actions = append(actions, fmt.Sprintf("restored %s sp_player (0x48c58e62) UID %d -> %d to repair broken cross-character parent links", who, oldUID, targetUID))
+					// Re-decode inv from updated cur so Step B sees exact parent references
+					if dec, dErr := decodeInventoryBlockMap(cur); dErr == nil && dec != nil {
+						inv = dec
+						containers, _ = inv["$0x789bdd41"].([]any)
+					}
+				}
+			}
+		}
+	}
+
+	// Step B: Remove any unused $0xd558e4da entry and renumber $0xc5730137 across all 5 tables
 	for ci, rawC := range containers {
 		cm, ok := rawC.(map[string]any)
 		if !ok {

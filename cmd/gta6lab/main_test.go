@@ -184,3 +184,34 @@ func TestR6_AutosaveSizeLimitRefused(t *testing.T) {
 		t.Fatalf("R6 regression: refused edit created unexpected files: %d", len(entries))
 	}
 }
+
+// TestR12_DoctorHelpListsAllRepairs verifies R12: both `doctor --help` and top-level `--help`
+// list every repair accepted by doctor and explain which repairs `all` runs.
+func TestR12_DoctorHelpListsAllRepairs(t *testing.T) {
+	allRepairs := []string{
+		"uids", "parents", "health", "money-caps", "make-spendable",
+		"remove-aircraft", "clear-cheat-flag", "strip-trackers",
+		"strip-outfit-hiders", "unlock-state15", "reset-vest", "all",
+	}
+	code, docHelp, errStr := runCLI("doctor", "--help")
+	if code != 0 {
+		t.Fatalf("doctor --help failed: code=%d err=%q", code, errStr)
+	}
+	for _, r := range allRepairs {
+		if !strings.Contains(docHelp, r) {
+			t.Fatalf("R12 regression: doctor --help missing repair %q; got:\n%s", r, docHelp)
+		}
+	}
+	if !strings.Contains(docHelp, "all runs:") && !strings.Contains(docHelp, "all includes:") {
+		t.Fatalf("R12 regression: doctor --help does not explain what 'all' includes; got:\n%s", docHelp)
+	}
+	code, topHelp, _ := runCLI("--help")
+	if code != 0 {
+		t.Fatalf("--help failed")
+	}
+	for _, r := range allRepairs {
+		if !strings.Contains(topHelp, r) {
+			t.Fatalf("R12 regression: --help missing doctor repair %q", r)
+		}
+	}
+}

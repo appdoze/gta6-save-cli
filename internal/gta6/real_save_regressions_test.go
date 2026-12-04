@@ -106,6 +106,67 @@ func TestR1_DoctorDetectsAndRepairsUnusedAndCrossCharParents(t *testing.T) {
 			t.Fatalf("R1 regression: parent issue remained after parents repair: %+v", iss)
 		}
 	}
+
+	// R1 (second half): Simulate 000717Z damage where an older uids repair reassigned Jason's sp_player row UID
+	// while Jason's $0xd558e4da still references Lucia's shared sp_player UID (-8752488186468253649).
+	blkSplitSP, _ := c.BlockBytes(BlockInventory)
+	pJasonUIDs := jsav.ExpandBlockPath(ent, blkSplitSP, "$0x789bdd41.1.$0xfc8f2620.$0xb4bfeab1.$data")
+	blkSplitSP, _, _, err = jsav.EditJSONPath(blkSplitSP, pJasonUIDs, "[8600000000000000029,2001]", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Also add an unused parent entry to Lucia so --repair all fixes BOTH in one pass (matching 000717Z)
+	blkSplitSP, _, _, err = jsav.EditJSONPath(blkSplitSP, pLuciaReg, newReg, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	damaged000717Z, err := c.ReplaceBlocks(map[uint32][]byte{BlockInventory: blkSplitSP})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repSplitBefore, err := RunDoctor(damaged000717Z)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawCrossRepairable := false
+	for _, iss := range repSplitBefore.Issues {
+		if iss.ID == "inventory_parent_cross_char" && iss.Severity == "error" && iss.Repairable == "parents" {
+			sawCrossRepairable = true
+		}
+	}
+	if !sawCrossRepairable {
+		t.Fatalf("R1 second-half regression: expected repairable inventory_parent_cross_char, got %+v", repSplitBefore.Issues)
+	}
+	fixedAll, actsAll, err := Repair(damaged000717Z, []string{"all"})
+	if err != nil {
+		t.Fatalf("R1 second-half Repair(all) failed: %v", err)
+	}
+	if len(actsAll) == 0 {
+		t.Fatalf("R1 second-half: expected repair actions from Repair(all)")
+	}
+	repSplitAfter, err := RunDoctor(fixedAll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, iss := range repSplitAfter.Issues {
+		if iss.ID == "inventory_parent_unused" || iss.ID == "inventory_parent_missing" || iss.ID == "inventory_parent_cross_char" {
+			t.Fatalf("R1 second-half regression: parent issue remained after --repair all: %+v", iss)
+		}
+	}
+	// Verify Jason's sp_player row now matches Lucia's sp_player UID again
+	cFixed, _ := jsav.Parse(fixedAll)
+	invFixed, _, _ := cFixed.DecodeBlock(BlockInventory)
+	cs := invFixed["$0x789bdd41"].([]any)
+	luUID := extractInt64Data(cs[0].(map[string]any)["$0xfc8f2620"].(map[string]any)["$0xb4bfeab1"])[0]
+	jaUID := extractInt64Data(cs[1].(map[string]any)["$0xfc8f2620"].(map[string]any)["$0xb4bfeab1"])[0]
+	if jaUID != luUID {
+		t.Fatalf("R1 second-half regression: Jason sp_player UID=%d != Lucia sp_player UID=%d", jaUID, luUID)
+	}
+	// Idempotency: second --repair all makes zero byte changes
+	fixedAllAgain, _, err := Repair(fixedAll, []string{"all"})
+	if err != nil || !bytes.Equal(fixedAll, fixedAllAgain) {
+		t.Fatalf("R1 second-half regression: second Repair(all) was not idempotent (err=%v)", err)
+	}
 }
 
 // buildBankTestSave builds a realistic JSAV v3 save with the 4 known checking boxes
