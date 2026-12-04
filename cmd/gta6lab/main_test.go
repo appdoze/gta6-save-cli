@@ -171,8 +171,8 @@ func TestR6_AutosaveSizeLimitRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, _, errStr := runCLI("money", "--file", memPath, "--lucia-cash", "100", "--apply")
-	if code == 0 || !strings.Contains(errStr, "2080000") {
-		t.Fatalf("R6 regression: expected oversized memory.dat to be refused mentioning 2080000, got code=%d err=%q", code, errStr)
+	if code == 0 || !strings.Contains(errStr, "2080000") || !strings.Contains(errStr, "--out-manual") {
+		t.Fatalf("R6 regression: expected oversized memory.dat to be refused mentioning 2080000 and --out-manual, got code=%d err=%q", code, errStr)
 	}
 	// Ensure no backup files were created and original bytes were untouched.
 	after, err := os.ReadFile(memPath)
@@ -182,6 +182,40 @@ func TestR6_AutosaveSizeLimitRefused(t *testing.T) {
 	entries, _ := os.ReadDir(tmp)
 	if len(entries) != 1 {
 		t.Fatalf("R6 regression: refused edit created unexpected files: %d", len(entries))
+	}
+
+	// Upgrade #5a: Passing --out-manual SARC0000 writes the oversized edit to the manual slot & leaves memory.dat untouched!
+	manualOut := filepath.Join(tmp, "SARC0000")
+	code, outStr, errStr := runCLI("money", "--file", memPath, "--lucia-cash", "500", "--out-manual", manualOut, "--apply")
+	if code != 0 {
+		t.Fatalf("Upgrade #5a regression: expected --out-manual to succeed, got code=%d err=%q", code, errStr)
+	}
+	if !strings.Contains(outStr, "SARC0000") {
+		t.Fatalf("Upgrade #5a regression: expected out_manual in output, got %s", outStr)
+	}
+	after2, _ := os.ReadFile(memPath)
+	if !bytes.Equal(after2, oversized) {
+		t.Fatalf("Upgrade #5a regression: --out-manual modified original memory.dat")
+	}
+	manualBytes, err := os.ReadFile(manualOut)
+	if err != nil || len(manualBytes) <= jsav.AutosaveMaxJSAVSize {
+		t.Fatalf("Upgrade #5a regression: manual save not written cleanly (err=%v len=%d)", err, len(manualBytes))
+	}
+	if _, err := jsav.Parse(manualBytes); err != nil {
+		t.Fatalf("Upgrade #5a regression: manual save failed JSAV parse: %v", err)
+	}
+}
+
+// TestUpgrade5c_BuiltinHashItems verifies Upgrade #5c: 5,727 named items from MIT gta6-hash-database (3e1f798)
+// are embedded and searchable via `gta6lab hash --hash` and `gta6lab hash --find` offline.
+func TestUpgrade5c_BuiltinHashItems(t *testing.T) {
+	code, out, errStr := runCLI("hash", "--hash", "0xf3452faa")
+	if code != 0 || !strings.Contains(out, "garment_s01_fingernailsnatural_fr1_000_short_851_002") {
+		t.Fatalf("Upgrade #5c regression: expected embedded 1.48.0 item name for 0xf3452faa, got code=%d out=%q err=%q", code, out, errStr)
+	}
+	code, findOut, errStr := runCLI("hash", "--find", "boilersuit", "--max", "10")
+	if code != 0 || !strings.Contains(findOut, "0x77da5ffb") {
+		t.Fatalf("Upgrade #5c regression: expected --find boilersuit to hit 0x77da5ffb offline, got code=%d out=%q err=%q", code, findOut, errStr)
 	}
 }
 

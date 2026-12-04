@@ -32,6 +32,7 @@ Safety defaults:
   - Every mutating command previews changes in DRY-RUN mode by default.
   - Pass --apply to commit changes atomically with .orig.bak + timestamped .bak snapshots.
   - Works directly on raw SARC0000/memory.dat files OR inside decoded ZIPs via --zip-entry.
+  - Pass --out-manual <path> on any mutating command to redirect an oversized memory.dat Autosave edit into a manual save slot (e.g. SARC0000) without touching memory.dat.
 
 Commands:
   Phase 1 — Diagnostics, Doctor, Semantic Diff, Hash Lookup & Undo:
@@ -81,6 +82,7 @@ func main() {
 
 type applyReport struct {
 	File       string   `json:"file"`
+	OutManual  string   `json:"out_manual,omitempty"`
 	Actions    []string `json:"actions"`
 	OldSize    int      `json:"old_size"`
 	NewSize    int      `json:"new_size"`
@@ -90,20 +92,52 @@ type applyReport struct {
 	SHA256     string   `json:"sha256,omitempty"`
 }
 
-func finishMutation(t jsav.Target, oldRaw, newRaw []byte, actions []string, apply bool, stdout, stderr io.Writer) int {
-	// R6: Enforce the PS5 2,080,000-byte Autosave limit (memory.dat / sdimg_sce_sdmemory) even in dry-run!
-	if jsav.IsAutosaveTarget(t) && len(newRaw) > jsav.AutosaveMaxJSAVSize {
-		fmt.Fprintf(stderr, "error: refusing %s edit: resulting autosave size %d bytes exceeds safe PS5 maximum %d bytes\n", t.Display(), len(newRaw), jsav.AutosaveMaxJSAVSize)
+func extractOutManualFlag(args []string) (outManual string, rest []string, err error) {
+	rest = make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--out-manual" || a == "-out-manual" {
+			if i+1 >= len(args) {
+				return "", nil, fmt.Errorf("--out-manual requires a destination manual save path (e.g. SARC0000)")
+			}
+			outManual = args[i+1]
+			i++
+			continue
+		}
+		if strings.HasPrefix(a, "--out-manual=") {
+			outManual = strings.TrimPrefix(a, "--out-manual=")
+			continue
+		}
+		if strings.HasPrefix(a, "-out-manual=") {
+			outManual = strings.TrimPrefix(a, "-out-manual=")
+			continue
+		}
+		rest = append(rest, a)
+	}
+	return outManual, rest, nil
+}
+
+func finishMutationWithManual(t jsav.Target, outManual string, oldRaw, newRaw []byte, actions []string, apply bool, stdout, stderr io.Writer) int {
+	// R6 + Upgrade #5a: Enforce the PS5 2,080,000-byte Autosave limit (memory.dat / sdimg_sce_sdmemory)
+	// unless the user redirected output to a manual save slot via --out-manual <path>.
+	if outManual != "" {
+		if jsav.IsAutosaveTarget(jsav.Target{File: outManual}) {
+			fmt.Fprintf(stderr, "error: --out-manual destination %q cannot itself be an autosave file (use a manual save name such as SARC0000)\n", outManual)
+			return 1
+		}
+	} else if jsav.IsAutosaveTarget(t) && len(newRaw) > jsav.AutosaveMaxJSAVSize {
+		fmt.Fprintf(stderr, "error: refusing %s edit: resulting autosave size %d bytes exceeds safe PS5 maximum %d bytes (pass --out-manual SARC0000 to write the edited save into a manual save slot instead)\n", t.Display(), len(newRaw), jsav.AutosaveMaxJSAVSize)
 		return 1
 	}
 	changed := !bytes.Equal(oldRaw, newRaw)
 	rep := applyReport{
-		File:    t.Display(),
-		Actions: actions,
-		OldSize: len(oldRaw),
-		NewSize: len(newRaw),
-		Changed: changed,
-		Applied: apply && changed,
+		File:      t.Display(),
+		OutManual: outManual,
+		Actions:   actions,
+		OldSize:   len(oldRaw),
+		NewSize:   len(newRaw),
+		Changed:   changed,
+		Applied:   apply && changed,
 	}
 	if rep.Actions == nil {
 		rep.Actions = []string{}
@@ -117,7 +151,19 @@ func finishMutation(t jsav.Target, oldRaw, newRaw []byte, actions []string, appl
 		return 0
 	}
 	if apply {
-		bak, err := jsav.WriteTarget(t, newRaw)
+		var (
+			bak string
+			err error
+		)
+		if outManual != "" {
+			if _, statErr := os.Stat(outManual); statErr == nil {
+				bak, err = jsav.WriteTarget(jsav.Target{File: outManual}, newRaw)
+			} else {
+				err = jsav.AtomicWrite(outManual, newRaw)
+			}
+		} else {
+			bak, err = jsav.WriteTarget(t, newRaw)
+		}
 		if err != nil {
 			fmt.Fprintln(stderr, "error:", err)
 			return 1
@@ -172,7 +218,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	sub := args[0]
-	subArgs := args[1:]
+	outManual, subArgs, err := extractOutManualFlag(args[1:])
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
+	}
+	finishMutation := func(t jsav.Target, oldRaw, newRaw []byte, actions []string, apply bool, stdout, stderr io.Writer) int {
+		return finishMutationWithManual(t, outManual, oldRaw, newRaw, actions, apply, stdout, stderr)
+	}
 
 	switch sub {
 	case "inspect":
@@ -357,6 +410,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 					out["tool_name"] = kt.Name
 				}
 			}
+			if item, ok := joaat.LookupBuiltinItem(*wantH); ok {
+				out["builtin_item"] = item
+			}
 			if cat, err := catalog.Load(""); err == nil {
 				if matches := cat.LookupHash(*wantH); len(matches) > 0 {
 					out["catalog_matches"] = matches
@@ -368,7 +424,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 			printJSON(stdout, out)
 			return 0
 		}
-		fmt.Fprintln(stderr, "error: specify --joaat <name>, --hash <0x...>, or --db <tsv> --find <text>")
+		if *findIn != "" {
+			hits := joaat.SearchBuiltinItems(*findIn, *maxHits)
+			printJSON(stdout, hits)
+			return 0
+		}
+		fmt.Fprintln(stderr, "error: specify --joaat <name>, --hash <0x...>, --find <text>, or --db <tsv> --find <text>")
 		return 1
 
 	case "blocks":
