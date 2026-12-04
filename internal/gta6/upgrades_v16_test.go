@@ -142,3 +142,146 @@ func TestUpgrade2_BigVehicles(t *testing.T) {
 		}
 	}
 }
+
+// TestUpgrade1_RealCompletion verifies dataset invariants, pct32 exactness, and
+// EditRealCompletion stunts + robberies + Hit 'n' Run VC races + collectibles + idempotency.
+func TestUpgrade1_RealCompletion(t *testing.T) {
+	// Dataset integrity checks against Save Garage v1.48.0
+	if len(stuntJumpHashes) != 130 || len(baseJumpHashes) != 25 || len(bridgeAndKnifeHashes) != 242 {
+		t.Fatalf("unexpected stunt counts: %d/%d/%d", len(stuntJumpHashes), len(baseJumpHashes), len(bridgeAndKnifeHashes))
+	}
+	found130 := false
+	for _, h := range stuntJumpHashes {
+		if h == 0x60b335d5 {
+			found130 = true
+		}
+	}
+	if !found130 {
+		t.Fatalf("missing 130th stunt jump 0x60b335d5")
+	}
+	if len(writableRobberyLocs) != 149 || len(likelyVaultBanks) != 13 {
+		t.Fatalf("unexpected robbery counts: locs=%d vaults=%d", len(writableRobberyLocs), len(likelyVaultBanks))
+	}
+	if len(hitNRunVCRaces) != 9 || len(hitNRunVCContentIDs) != 7 || len(hitNRunVCBestKeys) != 7 {
+		t.Fatalf("unexpected VC race counts")
+	}
+	if len(provenMagazineHashes) != 12 || len(provenWatchHashes) != 34 || len(provenCardHashes) != 480 {
+		t.Fatalf("unexpected collectible counts")
+	}
+	var sumW float32
+	for _, lw := range checklistWeights {
+		sumW += lw.Weight
+	}
+	if sumW != 100.0 {
+		t.Fatalf("checklist weights must sum to 100, got %v", sumW)
+	}
+	// pct32 exact Save Garage match (featurelib.py:61)
+	if got := fmt.Sprintf("%.6f", pct32(30, 50)); got != "60.000004" {
+		t.Fatalf("pct32(30,50)=%s, want 60.000004", got)
+	}
+	if got := fmt.Sprintf("%.6f", pct32(13, 70)); got != "18.571428" {
+		t.Fatalf("pct32(13,70)=%s, want 18.571428", got)
+	}
+
+	// Build a minimal multi-block JSAV fixture covering stunts, robberies, VC races, and collectibles
+	hStory := joaat.Hash("story000")
+	hFound := joaat.Hash("found")
+	hState := joaat.Hash("completionstate")
+	hTimes := joaat.Hash("numtimescompleted")
+	hUniq := joaat.Hash("uniquestuntscompleted")
+	hNumFound := joaat.Hash("numfound")
+	hStuntsComp := joaat.Hash("stuntscompleted")
+	hTP := joaat.Hash("totalprogressmade")
+	hTotalStunts := joaat.Hash("totalstunts")
+	hStuntJumps := joaat.Hash("stuntjumps")
+	hRacesWon := joaat.Hash("raceswon")
+	hRacesPlayed := joaat.Hash("racesplayed")
+	hUniqRacesWon := joaat.Hash("uniqueraceswon")
+	hUniqRacesPlayed := joaat.Hash("uniqueracesplayed")
+	hVCGroup := joaat.Hash("vcgroup")
+	hNC := joaat.Hash("numcollected")
+	hColl := joaat.Hash("collectibles")
+	hCards := joaat.Hash("collectiblecards")
+	hMagPct := joaat.Hash("booksandmagazines")
+	hStylePct := joaat.Hash("styles")
+	hCardPct := joaat.Hash("soldsportscards")
+	hJump130 := uint32(0x60b335d5)
+	hRace0 := hitNRunVCRaces[0]
+	hMag0 := provenMagazineHashes[0]
+	hWatch0 := provenWatchHashes[0]
+	hCard0 := provenCardHashes[0]
+
+	statsBody := fmt.Sprintf(`{"$0x7a47cb05":{"$0x0635cbd9":{`+
+		`"$0x50983a95":{"$content":"int_array","$data":[%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d]},`+
+		`"$0x592f1d24":{"$content":"int_array","$data":[0,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d]},`+
+		`"$0xe93457ea":{"$content":"int_array","$data":[%d]},`+
+		`"$0x77096582":{"$0x92f37a48":{"$content":"int_array","$data":[0]},"$0x4d20ff5b":{"$content":"int_array","$data":[1]},"$0x46be9d78":{"$content":"int_array","$data":[0]},"$0x450ce2f0":[false]},`+
+		`"$0x085ee24c":{"$0x92f37a48":{"$content":"int_array","$data":[1,2,3,3,4,5,5,7,8,9,9,10,11,11]},"$0x4d20ff5b":{"$content":"int_array","$data":[1,1,2,3,3,2,3,4,4,0,5,5,6,7]},"$0x46be9d78":{"$content":"int_array","$data":[0,0,0,0,0,0,0,0,0,0,0,0,0,0]},"$0x450ce2f0":{"$content":"int_array","$data":[0,0,0,0,0,0,0,0,0,0,0,0,0,0]}},`+
+		`"$0x0d49085d":{"$0x92f37a48":{"$content":"int_array","$data":[6,6,6,6,6,6]},"$0x4d20ff5b":{"$content":"int_array","$data":[0,2,8,9,10,11]},"$0x46be9d78":{"$content":"int_array","$data":[0,0,0,0,0,0]},"$0x450ce2f0":{"$content":"float_array","$data":[0.000000,0.000000,0.000000,0.000000,0.000000,0.000000]}}`+
+		`}}}`,
+		hFound, hState, hTimes, hUniq, hNumFound, hStuntsComp, hTP, hRacesWon, hRacesPlayed, hUniqRacesWon, hUniqRacesPlayed, hNC,
+		hJump130, hTotalStunts, hStuntJumps, hRace0, hVCGroup, hColl, hCards, hMagPct, hStylePct, hCardPct, hUniqRacesWon,
+		hStory)
+
+	discBody := fmt.Sprintf(`{"$0x7a47cb05":{"$0x940e954d":{"%s":[]}}}`, KeyDiscFlagState)
+	poolsBody := `{"$0x7a47cb05":{"$0xba7a26ca":{"$0x86ed7191":[{"$key":"0x84f50707","$0xee18971a":[]}]}}}`
+	spBody := `{"$0x24d043f2":{"$0xc5c89169":{"$0x45a134ec":{"$0x0924889d":[]}}}}`
+	spawnBody := `{"$0x24d043f2":{"$0xec2a7ce9":{"$0x45a134ec":{"$0xdee94c27":{"$0xebeb1c7f":1796400000}}}}}`
+	collBody := fmt.Sprintf(`{"$0x7a47cb05":{"$0xe4fcc5fa":{`+
+		`"%s":{"%s":{"$content":"int_array","$data":[%d,%d]},"%s":{"$content":"int64_array","$data":[0,0]},"%s":{"$content":"char_array","$data":[0,0]}},`+
+		`"%s":{"%s":{"$content":"int_array","$data":[%d]},"%s":{"$content":"int64_array","$data":[0]},"%s":{"$content":"char_array","$data":[0]},"%s":{"$content":"int_array","$data":[0]},"%s":{"$content":"int_array","$data":[0]}}`+
+		`}}}`,
+		KeyCollUnique, KeyCollKeys, hMag0, hWatch0, KeyCollTime, KeyCollFlags,
+		KeyCollInfinite, KeyCollKeys, hCard0, KeyCollTime, KeyCollFlags, KeyCollCount, KeyCollTurnedIn)
+
+	raw := assembleTestJSAV(t, []struct {
+		h      uint32
+		script bool
+		body   string
+	}{
+		{BlockStats, false, statsBody},
+		{BlockDiscovery, false, discBody},
+		{BlockContentPools, false, poolsBody},
+		{BlockScriptPersistent, true, spBody},
+		{BlockInitialSpawn, true, spawnBody},
+		{BlockCollectibles, false, collBody},
+	})
+
+	opts := RealCompletionOptions{Stunts: true, Robberies: true, Races: true, Collectibles: true}
+	next, acts, err := EditRealCompletion(raw, opts)
+	if err != nil {
+		t.Fatalf("EditRealCompletion failed: %v", err)
+	}
+	if len(acts) < 4 {
+		t.Fatalf("expected >=4 actions, got %v", acts)
+	}
+
+	// Verify Discovery appended all 149 locations, ContentPools added 28 entries (7x4), ScriptContentPersistent added 7 keys
+	c, err := jsav.Parse(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	discM, _, _ := c.DecodeBlock(BlockDiscovery)
+	if fs, _ := discM[KeyDiscFlagState].([]any); len(fs) != 149 {
+		t.Fatalf("expected 149 FlagState entries, got %d", len(fs))
+	}
+	poolsM, _, _ := c.DecodeBlock(BlockContentPools)
+	vcPool := poolsM["$0x86ed7191"].([]any)[0].(map[string]any)["$0xee18971a"].([]any)
+	if len(vcPool) != 28 {
+		t.Fatalf("expected 28 VC ContentPools entries, got %d", len(vcPool))
+	}
+	spM, _, _ := c.DecodeBlock(BlockScriptPersistent)
+	vcBest := spM["$0x45a134ec"].(map[string]any)["$0x0924889d"].([]any)
+	if len(vcBest) != 7 {
+		t.Fatalf("expected 7 VC ScriptContentPersistent entries, got %d", len(vcBest))
+	}
+
+	// Idempotency: running a second time must produce byte-for-byte identical output
+	again, _, err := EditRealCompletion(next, opts)
+	if err != nil {
+		t.Fatalf("second EditRealCompletion failed: %v", err)
+	}
+	if !bytes.Equal(next, again) {
+		t.Fatalf("expected EditRealCompletion to be idempotent on second run")
+	}
+}

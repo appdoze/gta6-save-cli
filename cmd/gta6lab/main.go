@@ -1187,8 +1187,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fs := flag.NewFlagSet("complete", flag.ContinueOnError)
 		file := fs.String("file", "", "Path to JSAV save or ZIP")
 		ze := fs.String("zip-entry", "", "Optional ZIP entry")
-		overall := fs.Float64("overall", -1, "Set 100% COMPLETION float (0..100)")
-		story := fs.Float64("story", -1, "Set STORY COMPLETION float (0..100)")
+		overall := fs.Float64("overall", -1, "Set cached 100% COMPLETION float (0..100; note: game recalculates on next save — prefer --real-*)")
+		story := fs.Float64("story", -1, "Set cached STORY COMPLETION float (0..100)")
+		realStunts := fs.Bool("real-stunts", false, "Complete all 397 stunts (130 stunt jumps incl. 130th 0x60b335d5, 25 base jumps, 242 bridges/knife flights) + county counters")
+		realRobberies := fs.Bool("real-robberies", false, "Complete all 149 writable robberies + 13 likely vaults in Discovery (0x940e954d) + all robbery counters")
+		realRaces := fs.Bool("real-races", false, "Complete all 9 Hit 'n' Run VC races + ContentPools (0xba7a26ca) + ScriptContentPersistent (0xc5c89169) (Front & Rear Underglow)")
+		realCollectibles := fs.Bool("real-collectibles", false, "Mark proven collectibles in 0xe4fcc5fa (12 magazines, 480 cards, 34 luxury watches) + counters")
+		realAll := fs.Bool("real-all", false, "Apply all four real completion modules (--real-stunts, --real-robberies, --real-races, --real-collectibles)")
 		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
 		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
 			return code
@@ -1198,25 +1203,50 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		passed := visitedFlags(fs)
-		req := gta6.CompletionEdit{}
-		if passed["overall"] {
-			req.OverallPercent = overall
-		}
-		if passed["story"] {
-			req.StoryPercent = story
-		}
 		t := jsav.Target{File: *file, ZipEntry: *ze}
 		raw, err := jsav.ReadTarget(t)
 		if err != nil {
 			fmt.Fprintln(stderr, "error:", err)
 			return 1
 		}
-		next, actions, err := gta6.EditCompletion(raw, req)
-		if err != nil {
-			fmt.Fprintln(stderr, "error:", err)
+		cur := raw
+		var actions []string
+		realOpts := gta6.RealCompletionOptions{
+			Stunts:       *realStunts || *realAll,
+			Robberies:    *realRobberies || *realAll,
+			Races:        *realRaces || *realAll,
+			Collectibles: *realCollectibles || *realAll,
+		}
+		if realOpts.Stunts || realOpts.Robberies || realOpts.Races || realOpts.Collectibles {
+			var rActs []string
+			cur, rActs, err = gta6.EditRealCompletion(cur, realOpts)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			actions = append(actions, rActs...)
+		}
+		if passed["overall"] || passed["story"] {
+			req := gta6.CompletionEdit{}
+			if passed["overall"] {
+				req.OverallPercent = overall
+			}
+			if passed["story"] {
+				req.StoryPercent = story
+			}
+			var cActs []string
+			cur, cActs, err = gta6.EditCompletion(cur, req)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			actions = append(actions, cActs...)
+		}
+		if len(actions) == 0 && !realOpts.Stunts && !realOpts.Robberies && !realOpts.Races && !realOpts.Collectibles {
+			fmt.Fprintln(stderr, "error: pass at least one of --real-stunts, --real-robberies, --real-races, --real-collectibles, --real-all, --overall, or --story")
 			return 1
 		}
-		return finishMutation(t, raw, next, actions, *apply, stdout, stderr)
+		return finishMutation(t, raw, cur, actions, *apply, stdout, stderr)
 
 	case "recipe":
 		fs := flag.NewFlagSet("recipe", flag.ContinueOnError)
