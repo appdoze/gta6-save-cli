@@ -204,6 +204,7 @@ var validRepairNames = map[string]bool{
 	"all":                 true,
 	"uids":                true,
 	"parents":             true,
+	"dupes":               true,
 	"health":              true,
 	"money-caps":          true,
 	"make-spendable":      true,
@@ -225,13 +226,13 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 				continue
 			}
 			if !validRepairNames[t] {
-				return nil, nil, fmt.Errorf("unknown repair %q (valid: uids, parents, health, money-caps, make-spendable, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all)", t)
+				return nil, nil, fmt.Errorf("unknown repair %q (valid: uids, parents, dupes, health, money-caps, make-spendable, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all)", t)
 			}
 			want[t] = true
 		}
 	}
 	if len(want) == 0 {
-		return nil, nil, fmt.Errorf("no repair specified (valid: uids, parents, health, money-caps, make-spendable, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all)")
+		return nil, nil, fmt.Errorf("no repair specified (valid: uids, parents, dupes, health, money-caps, make-spendable, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all)")
 	}
 	if want["all"] {
 		want["uids"] = true
@@ -381,6 +382,16 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 	// 1b. R1: Compact unused ParentGuids ($0xd558e4da) entries and renumber $0xc5730137 across all 5 tables
 	if want["parents"] {
 		next, acts, err := repairUnusedParentEntries(cur)
+		if err != nil {
+			return nil, nil, err
+		}
+		cur = next
+		actions = append(actions, acts...)
+	}
+
+	// 1b2. Save Garage 1.49.0 invrepair: drop exact duplicate inventory rows & repeated $0xabb1e011 entries (explicit opt-in)
+	if want["dupes"] {
+		next, acts, err := RepairInventoryDuplicates(cur)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -717,6 +728,25 @@ func checkInventoryTableIntegrity(inv map[string]any) []DoctorIssue {
 					}
 					seen[v] = true
 				}
+			}
+		}
+		// Save Garage 1.49.0 invrepair: detect exact duplicate table rows & repeated $0xabb1e011 entries
+		if plan, err := diagnoseCharInventoryDuplicates(cm, ci, who); err == nil && plan != nil {
+			if plan.DuplicateRows > 0 {
+				issues = append(issues, DoctorIssue{
+					ID:         "inventory_duplicate_rows",
+					Severity:   "error",
+					Message:    fmt.Sprintf("%s inventory has %d exact duplicate row(s) across parallel columns (repairable with `doctor --repair dupes`)", who, plan.DuplicateRows),
+					Repairable: "dupes",
+				})
+			}
+			if plan.ItemsListedTwice > 0 {
+				issues = append(issues, DoctorIssue{
+					ID:         "inventory_items_listed_twice",
+					Severity:   "error",
+					Message:    fmt.Sprintf("%s master item index ($0xabb1e011) lists %d item(s) more than once (repairable with `doctor --repair dupes`)", who, plan.ItemsListedTwice),
+					Repairable: "dupes",
+				})
 			}
 		}
 	}

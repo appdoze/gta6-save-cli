@@ -401,3 +401,272 @@ func TestUpgrade5b_KeepStolenVehicles(t *testing.T) {
 		t.Fatalf("expected tracker stripped (2 parts left: lightbar + 0x11223344), got %d", wc)
 	}
 }
+
+// TestV1_RealRacesRefusesMissingVCPool verifies V1: when ContentPools or VC pool 0x84f50707
+// is absent, --real-races refuses cleanly BEFORE mutating any stats.
+func TestV1_RealRacesRefusesMissingVCPool(t *testing.T) {
+	hStory := joaat.Hash("story000")
+	hRacesWon := joaat.Hash("raceswon")
+	hRace0 := hitNRunVCRaces[0]
+	statsBody := fmt.Sprintf(`{"$0x7a47cb05":{"$0x0635cbd9":{"$0x50983a95":{"$content":"int_array","$data":[%d]},"$0x592f1d24":{"$content":"int_array","$data":[0,%d]},"$0xe93457ea":{"$content":"int_array","$data":[%d]},"$0x085ee24c":{"$0x92f37a48":{"$content":"int_array","$data":[0]},"$0x4d20ff5b":{"$content":"int_array","$data":[1]},"$0x46be9d78":{"$content":"int_array","$data":[0]},"$0x450ce2f0":{"$content":"int_array","$data":[0]}}}}}`,
+		hRacesWon, hRace0, hStory)
+	emptyPools := `{"$0x7a47cb05":{"$0xba7a26ca":{"$0x86ed7191":[]}}}`
+	raw := assembleTestJSAV(t, []struct {
+		h      uint32
+		script bool
+		body   string
+	}{
+		{BlockStats, false, statsBody},
+		{BlockContentPools, false, emptyPools},
+	})
+	if _, _, err := EditRealCompletion(raw, RealCompletionOptions{Races: true}); err == nil {
+		t.Fatalf("V1 regression: expected --real-races to refuse when VC pool 0x84f50707 is missing")
+	}
+}
+
+// TestV4_CriminalProfileIrredeemableLock verifies V4: permanent Irredeemable lock ($0x5a5b3473 == 3)
+// prevents overwriting criminal profile.
+func TestV4_CriminalProfileIrredeemableLock(t *testing.T) {
+	luH := joaat.Hash("lucia")
+	jaH := joaat.Hash("jason")
+	raw := assembleTestJSAV(t, []struct {
+		h      uint32
+		script bool
+		body   string
+	}{
+		{BlockPlayer, false, fmt.Sprintf(`{"$0x7a47cb05":{"$0x22a87829":{"$0xab1347a3":50,"$0xdad204f6":[{"$0xacec22be":{"$data":"0x%08x"},"$0x177caa16":-80.000000,"$0x5a5b3473":3},{"$0xacec22be":{"$data":"0x%08x"},"$0x177caa16":-80.000000,"$0x5a5b3473":0}]}}}`, luH, jaH)},
+	})
+	v := -10.0
+	if _, _, err := EditPlayer(raw, PlayerEdit{LuciaProfile: &v}); err == nil {
+		t.Fatalf("V4 regression: expected Irredeemable lock ($0x5a5b3473==3) to refuse criminal profile edit")
+	}
+}
+
+// TestV5_CR5013CraneExcludedFromKeepStolen verifies V5: crash-prone CR5013 crane (0x5e2e6cb6)
+// is never offered as keepable by ListStolenVehicles.
+func TestV5_CR5013CraneExcludedFromKeepStolen(t *testing.T) {
+	craneModel := uint32(0x5e2e6cb6)
+	if _, excluded := CrashProneVehicleModels[craneModel]; !excluded {
+		t.Fatalf("V5 regression: CR5013 crane 0x5e2e6cb6 missing from CrashProneVehicleModels")
+	}
+	blob, crc, err := buildStockVehicleBlob(joaat.Hash("cr5013_base_spec"), craneModel, 0x88000001, []uint32{0x11223344}, "CRANE  1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sb []string
+	for _, b := range blob {
+		sb = append(sb, fmt.Sprintf("%d", int(int8(b))))
+	}
+	g3 := joaat.Hash("garage_03")
+	slotGarage := joaat.Hash("slotid_garage")
+	invBody := fmt.Sprintf(`{"$0x7a47cb05":{"$0xd3f59a5e":{"$0x789bdd41":[{"$0x3e226822":3221225474,"$0xd558e4da":{"$content":"int64_array","$data":[100,101,102]},"$0xabb1e011":{"$content":"int_array","$data":[1,17,33]},"$0xfc8f2620":{"$0xb4bfeab1":{"$content":"int64_array","$data":[100,101,102]},"$0xc5730137":{"$content":"int_array","$data":[0,0,1]},"$0xbe8e255c":{"$content":"int_array","$data":[1,%d,%d]},"$0x12ae4287":{"$content":"int_array","$data":[0,0,%d]},"$0xe3fead7a":{"$content":"int64_array","$data":[1,1,1]},"$0x63b44f39":[false,false,false]},"$0x6ebbccb1":{"$0xb4bfeab1":{"$content":"int64_array","$data":[]},"$0xc5730137":{"$content":"int_array","$data":[]},"$0xbe8e255c":{"$content":"int_array","$data":[]},"$0x12ae4287":{"$content":"int_array","$data":[]},"$0xe3fead7a":{"$content":"int64_array","$data":[]},"$0x63b44f39":[]}}]}}}`, uint32(0x3a65e599), g3, slotGarage)
+	payBody := fmt.Sprintf(`{"$0x7a47cb05":{"$0x7e56d644":{"$0x74b31be3":[{"$0x1b60404d":%d,"$0x4230e8a6":%d,"$0x08ccb621":{"$content":"char_array","$data":[%s]}}]}}}`,
+		uint32(0x88000001), crc, string(bytes.Join(func() [][]byte {
+			out := make([][]byte, len(sb))
+			for i, s := range sb {
+				out[i] = []byte(s)
+			}
+			return out
+		}(), []byte(","))))
+	raw := assembleTestJSAV(t, []struct {
+		h      uint32
+		script bool
+		body   string
+	}{
+		{BlockInventory, false, invBody},
+		{BlockVehPayloads, false, payBody},
+	})
+	stolen, err := ListStolenVehicles(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stolen) != 1 || stolen[0].Keepable {
+		t.Fatalf("V5 regression: expected CR5013 crane to be marked Keepable=false, got %+v", stolen)
+	}
+}
+
+// TestSync149_DronesAndHoops verifies Save Garage 1.49.0 Top Fun Drones & Basketball Hoops + Eris.
+func TestSync149_DronesAndHoops(t *testing.T) {
+	if len(droneVenues) != 14 || len(droneFeeUnlockNames) != 14 {
+		t.Fatalf("expected 14 drone venues & fee unlocks")
+	}
+	if len(hoopCountyByNum) != 100 {
+		t.Fatalf("expected 100 basketball hoops mapped to counties, got %d", len(hoopCountyByNum))
+	}
+
+	hStory := joaat.Hash("story000")
+	hVenue0 := joaat.Hash(droneVenues[0])
+	hFound := joaat.Hash("found")
+	hCompState := joaat.Hash("completionstate")
+	hAttempts := joaat.Hash("attempts")
+	hRoutesComp := joaat.Hash("routescompleted")
+	hDroneFound := joaat.Hash("droneracesfound")
+	hDroneRoutes := joaat.Hash("droneracesroutescompleted")
+	hTP := joaat.Hash("totalprogressmade")
+	hHoopFound := joaat.Hash("hoopfound")
+	hHoopScored := joaat.Hash("hoopscored")
+	hTimesScored := joaat.Hash("timesscored")
+	hStreakBest := joaat.Hash("streakbest")
+	hChalComp := joaat.Hash("challengescompleted")
+
+	hRouteA := joaat.Hash("routea")
+	hHoop0 := joaat.Hash("basketballhoop0")
+	hHoopAll := joaat.Hash("basketballhoopalllocations")
+	hVD := joaat.Hash("basketballhoopsvicedalecounty")
+	hBball := joaat.Hash("basketball")
+	hBballShot := joaat.Hash("basketballshot")
+	hBballStreak := joaat.Hash("basketballscore")
+
+	statsBody := fmt.Sprintf(`{"$0x7a47cb05":{"$0x0635cbd9":{`+
+		`"$0x50983a95":{"$content":"int_array","$data":[%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d]},`+
+		`"$0x592f1d24":{"$content":"int_array","$data":[0,%d,%d,%d,%d,%d,%d,%d,%d]},`+
+		`"$0xe93457ea":{"$content":"int_array","$data":[%d,%d]},`+
+		`"$0x77096582":{"$0x92f37a48":{"$content":"int_array","$data":[0,7,8,11]},"$0x4d20ff5b":{"$content":"int_array","$data":[0,2,2,5]},"$0x46be9d78":{"$content":"int_array","$data":[1,0,0,0]},"$0x450ce2f0":[false,false,false,false]},`+
+		`"$0x085ee24c":{"$0x92f37a48":{"$content":"int_array","$data":[1,2,3,4,5,7,7,8,8,9,9,10]},"$0x4d20ff5b":{"$content":"int_array","$data":[1,1,0,0,0,3,4,3,4,5,6,7]},"$0x46be9d78":{"$content":"int_array","$data":[1,1,1,0,0,0,0,0,0,0,0,0]},"$0x450ce2f0":{"$content":"int_array","$data":[0,0,0,0,0,0,0,0,0,0,0,0]}},`+
+		`"$0x0d49085d":{"$0x92f37a48":{"$content":"int_array","$data":[6,6,6]},"$0x4d20ff5b":{"$content":"int_array","$data":[0,8,3]},"$0x46be9d78":{"$content":"int_array","$data":[0,0,0]},"$0x450ce2f0":{"$content":"float_array","$data":[0.000000,0.000000,0.000000]}}`+
+		`}}}`,
+		hFound, hCompState, hAttempts, hRoutesComp, hDroneFound, hDroneRoutes, hTP, hHoopFound, hHoopScored, hTimesScored, hStreakBest, hChalComp,
+		hRouteA, hHoop0, hHoopAll, hVD, hBball, hBballShot, hBballStreak, hDroneRoutes,
+		hStory, hVenue0)
+
+	fee0 := joaat.Hash(droneFeeUnlockNames[0])
+	unlBody := fmt.Sprintf(`{"$0x7a47cb05":{"$0x6df5d2cf":{"$0xc17a88eb":{"$content":"int_array","$data":[%d]},"$0xd681b464":{"$content":"int_array","$data":[0]}}}}`, fee0)
+	collBody := fmt.Sprintf(`{"$0x7a47cb05":{"$0xe4fcc5fa":{"%s":{"%s":{"$content":"int_array","$data":[%d]},"%s":{"$content":"int64_array","$data":[0]},"%s":{"$content":"char_array","$data":[0]}}}}}`,
+		KeyCollUnique, KeyCollKeys, hHoop0, KeyCollTime, KeyCollFlags)
+
+	raw := assembleTestJSAV(t, []struct {
+		h      uint32
+		script bool
+		body   string
+	}{
+		{BlockStats, false, statsBody},
+		{BlockUnlockList0, false, unlBody},
+		{BlockCollectibles, false, collBody},
+	})
+
+	next, acts, err := EditRealCompletion(raw, RealCompletionOptions{Drones: true, Hoops: true})
+	if err != nil {
+		t.Fatalf("EditRealCompletion(Drones+Hoops) failed: %v", err)
+	}
+	if len(acts) < 2 {
+		t.Fatalf("expected >=2 actions, got %v", acts)
+	}
+	c, _ := jsav.Parse(next)
+	st, err := newStatsEditor(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := st.getInt("completionstate", "routea", droneVenues[0]); v != 1 {
+		t.Fatalf("expected drone completionstate=1, got %d", v)
+	}
+	if v, _ := st.getInt("timesscored", "basketball", nil); v != 1 {
+		t.Fatalf("expected basketball shots floor raised to 1, got %d", v)
+	}
+	if v, _ := st.getInt("streakbest", "basketballscore", nil); v != 1 {
+		t.Fatalf("expected basketball best streak raised to 1, got %d", v)
+	}
+	uBody, _, _ := c.DecodeBlock(BlockUnlockList0)
+	if states := extractInt64Data(uBody["$0xd681b464"]); len(states) != 1 || (states[0]&2) == 0 {
+		t.Fatalf("expected drone venue fee unlock bit 2 set, got %v", states)
+	}
+	colBodyOut, _, _ := c.DecodeBlock(BlockCollectibles)
+	uTab := colBodyOut[KeyCollUnique].(map[string]any)
+	if times := extractInt64Data(uTab[KeyCollTime]); len(times) != 1 || times[0] != 1 {
+		t.Fatalf("expected hoop0 timestamp=1 in 0xe4fcc5fa, got %v", times)
+	}
+	if flags := extractInt64Data(uTab[KeyCollFlags]); len(flags) != 1 || flags[0] != 5 {
+		t.Fatalf("expected hoop0 stateFlags=5 in 0xe4fcc5fa, got %v", flags)
+	}
+}
+
+// TestSync149_FogRegionVisitedAndLeaveRegion verifies Save Garage 1.49.0 offline 889 fog regions,
+// Region visited (0x0f4a0603) bool stats, and --leave-region auto / named refusals.
+func TestSync149_FogRegionVisitedAndLeaveRegion(t *testing.T) {
+	if len(BuiltinFogRegions()) != 889 {
+		t.Fatalf("expected 889 built-in fog regions, got %d", len(BuiltinFogRegions()))
+	}
+	hStory := joaat.Hash("story000")
+	hMaroon := joaat.Hash("region_maroonkey")
+	hAmbrosia := joaat.Hash("region_ambrosia")
+	fogBody := `{"$0x7a47cb05":{"$0x6ac593ca":{"$0x31bfd061":[]}}}`
+	statsBody := fmt.Sprintf(`{"$0x7a47cb05":{"$0x0635cbd9":{"$0x50983a95":{"$content":"int_array","$data":[%d]},"$0x592f1d24":{"$content":"int_array","$data":[0,%d,%d]},"$0xe93457ea":{"$content":"int_array","$data":[%d]},"$0x77096582":{"$0x92f37a48":{"$content":"int_array","$data":[0,0]},"$0x4d20ff5b":{"$content":"int_array","$data":[1,2]},"$0x46be9d78":{"$content":"int_array","$data":[0,0]},"$0x450ce2f0":[false,false]}}}}`,
+		StatRegionVisited, hMaroon, hAmbrosia, hStory)
+	raw := assembleTestJSAV(t, []struct {
+		h      uint32
+		script bool
+		body   string
+	}{
+		{BlockFogOfWar, false, fogBody},
+		{BlockStats, false, statsBody},
+	})
+
+	// Reveal map leaving Maroon Key unrevealed & unvisited
+	next, _, err := RevealAllFogWithOptions(raw, nil, "Maroon Key")
+	if err != nil {
+		t.Fatalf("RevealAllFogWithOptions(Maroon Key) failed: %v", err)
+	}
+	c, _ := jsav.Parse(next)
+	fBody, _, _ := c.DecodeBlock(BlockFogOfWar)
+	regs := fBody["$0x31bfd061"].([]any)
+	if len(regs) != 888 {
+		t.Fatalf("expected 888 fog regions when 1 left out, got %d", len(regs))
+	}
+	st, _ := newStatsEditor(c)
+	if v, _ := st.getBool(StatRegionVisited, hMaroon, nil); v {
+		t.Fatalf("expected Maroon Key Region visited to remain false")
+	}
+	if v, _ := st.getBool(StatRegionVisited, hAmbrosia, nil); !v {
+		t.Fatalf("expected Ambrosia Region visited to be set true")
+	}
+	// Attempting to leave Ambrosia now must be refused (already visited / revealed)
+	if _, _, err := RevealAllFogWithOptions(next, nil, "Ambrosia"); err == nil {
+		t.Fatalf("expected leaving an already visited/revealed region to be refused")
+	}
+}
+
+// TestSync149_InvRepairDupes verifies Save Garage 1.49.0 invrepair duplicate row & repeated index detection + repair.
+func TestSync149_InvRepairDupes(t *testing.T) {
+	// Duplicate row 0 and row 1 in table 1 ($0xfc8f2620) + repeated entry 1 in $0xabb1e011
+	invBody := `{"$0x7a47cb05":{"$0xd3f59a5e":{"$0x789bdd41":[{"$0x3e226822":3221225474,"$0xd558e4da":{"$content":"int64_array","$data":[100]},"$0xabb1e011":{"$content":"int_array","$data":[1,1,17,33]},"$0xfc8f2620":{"$0xb4bfeab1":{"$content":"int64_array","$data":[100,100,200]},"$0xc5730137":{"$content":"int_array","$data":[0,0,0]},"$0xbe8e255c":{"$content":"int_array","$data":[1,1,2]},"$0x12ae4287":{"$content":"int_array","$data":[0,0,0]},"$0xe3fead7a":{"$content":"int64_array","$data":[1,1,5]},"$0x63b44f39":[false,false,false]}}]}}}`
+	raw := assembleTestJSAV(t, []struct {
+		h      uint32
+		script bool
+		body   string
+	}{
+		{BlockInventory, false, invBody},
+	})
+
+	rep, err := RunDoctor(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundDupRow, foundTwice := false, false
+	for _, iss := range rep.Issues {
+		if iss.ID == "inventory_duplicate_rows" && iss.Repairable == "dupes" {
+			foundDupRow = true
+		}
+		if iss.ID == "inventory_items_listed_twice" && iss.Repairable == "dupes" {
+			foundTwice = true
+		}
+	}
+	if !foundDupRow || !foundTwice {
+		t.Fatalf("expected both inventory_duplicate_rows and inventory_items_listed_twice, got %+v", rep.Issues)
+	}
+
+	fixed, acts, err := Repair(raw, []string{"dupes"})
+	if err != nil {
+		t.Fatalf("Repair(dupes) failed: %v", err)
+	}
+	if len(acts) == 0 {
+		t.Fatalf("expected dupes repair action")
+	}
+	after, err := RunDoctor(fixed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, iss := range after.Issues {
+		if iss.Severity == "error" && iss.ID != "missing_block" {
+			t.Fatalf("unexpected Doctor error after dupes repair: %+v", iss)
+		}
+	}
+}

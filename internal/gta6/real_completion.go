@@ -21,8 +21,10 @@ import (
 type RealCompletionOptions struct {
 	Stunts       bool // All 130 stunt jumps (incl. 130th 0x60b335d5), 25 base jumps, 242 bridges/knife flights + county counters
 	Robberies    bool // All 149 writable robbery locations + 13 likely vault banks in Discovery 0x940e954d + all robbery counters
-	Races        bool // All 9 Hit 'n' Run VC races + ContentPools 0xba7a26ca + ScriptContentPersistent 0xc5c89169 (Front & Rear Underglow)
+	Races        bool // All 9 Hit 'n' Run VC races + ContentPools 0xba7a26ca (10 VC + 1 Mud Club ContentIds) + ScriptContentPersistent 0xc5c89169
 	Collectibles bool // Proven collectibles in 0xe4fcc5fa: 12 magazines, 480 collectible cards, 34 luxury watches + counters
+	Drones       bool // All 14 Top Fun Drone venues x 3 routes = 42 routes + 14 venue fee unlock bits (Save Garage 1.49.0, PS5-tested)
+	Hoops        bool // All 100 basketball hoops + 5 county counters + 0xe4fcc5fa (1,5) + shot-stat floor + Eris challenge (Save Garage 1.49.0, PS5-tested)
 }
 
 var statGroupTypes = map[string]string{
@@ -1199,11 +1201,278 @@ func applyRealCollectibles(c *jsav.Container, st *statsEditor) ([]byte, bool, []
 	return nextCol, true, []string{fmt.Sprintf("real collectibles: marked +%d magazines, +%d cards, +%d watches in 0xe4fcc5fa (turnedInCounts preserved)", markedMags, markedCards, markedWatches)}, nil
 }
 
+// applyRealDrones completes all 14 Top Fun Drone venues x 3 routes (42 time trials),
+// updates per-venue routescompleted + droneracesfound + droneracesroutescompleted +
+// totalprogressmade.droneracesroutescompleted, and sets bit 2 (state |= 2) on all 14
+// drone venue fee unlock entries in 0x6df5d2cf / 0x7f587594 (Save Garage 1.49.0
+// engine/activities2.py:1025-1045, 1064-1100; PS5-tested).
+func applyRealDrones(c *jsav.Container, st *statsEditor) (map[uint32][]byte, []string, error) {
+	routes := []string{"routea", "routeb", "routec"}
+	newVenues := 0
+	newRoutes := 0
+	for _, v := range droneVenues {
+		if f, ok := st.getBool("found", uint32(0), v); ok && !f {
+			st.setBool("found", uint32(0), v, true)
+			newVenues++
+		}
+		var vDone int64
+		for _, r := range routes {
+			if cs, ok := st.getInt("completionstate", r, v); ok {
+				if cs == 0 {
+					st.setInt("completionstate", r, v, 1)
+					newRoutes++
+					vDone++
+				} else {
+					vDone++
+				}
+			}
+			st.raiseToInt("attempts", r, v, 1)
+		}
+		st.raiseToInt("routescompleted", uint32(0), v, vDone)
+	}
+	var venuesFound, totalDone int64
+	for _, v := range droneVenues {
+		if f, ok := st.getBool("found", uint32(0), v); ok && f {
+			venuesFound++
+		}
+		for _, r := range routes {
+			if cs, ok := st.getInt("completionstate", r, v); ok && cs != 0 {
+				totalDone++
+			}
+		}
+	}
+	if totalDone == 0 {
+		return nil, nil, fmt.Errorf("no Top Fun Drone completionstate rows found in stats block")
+	}
+	st.raiseToInt("droneracesfound", uint32(0), nil, venuesFound)
+	st.raiseToInt("droneracesroutescompleted", uint32(0), nil, totalDone)
+	cnt, _ := st.getInt("droneracesroutescompleted", uint32(0), nil)
+	st.setFloat("totalprogressmade", "droneracesroutescompleted", nil, pct32(cnt, 42))
+
+	// Raise all 14 venue fee unlock entries (state |= 2) in 0x6df5d2cf / 0x7f587594
+	wantUnlocks := make(map[uint32]bool, len(droneFeeUnlockNames))
+	for _, name := range droneFeeUnlockNames {
+		wantUnlocks[joaat.Hash(name)] = true
+	}
+	repl := make(map[uint32][]byte)
+	feesUnlocked := 0
+	for _, blkH := range []uint32{BlockUnlockList0, BlockToolsUnlock} {
+		ubody, okU, uErr := c.DecodeBlock(blkH)
+		if uErr != nil || !okU || ubody == nil {
+			continue
+		}
+		hashes := extractUint32Data(ubody["$0xc17a88eb"])
+		states := extractInt64Data(ubody["$0xd681b464"])
+		n := len(hashes)
+		if len(states) < n {
+			n = len(states)
+		}
+		changed := false
+		for i := 0; i < n; i++ {
+			if wantUnlocks[hashes[i]] && (states[i]&2) == 0 {
+				states[i] |= 2
+				changed = true
+				feesUnlocked++
+			}
+		}
+		if changed {
+			uBytes, _ := c.BlockBytes(blkH)
+			uEnt, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", blkH))
+			p := jsav.ExpandBlockPath(uEnt, uBytes, "$0xd681b464.$data")
+			newU, _, _, eErr := jsav.EditJSONPath(uBytes, p, formatInt64ArrayJSON(states), false)
+			if eErr != nil {
+				return nil, nil, fmt.Errorf("unlock drone fees in 0x%08x: %w", blkH, eErr)
+			}
+			repl[blkH] = newU
+		}
+	}
+
+	return repl, []string{fmt.Sprintf("real drones (Top Fun): +%d routes (+%d venues), total=%d/42 (%.2f%%), +%d venue fee unlock(s) set", newRoutes, newVenues, cnt, pct32(cnt, 42), feesUnlocked)}, nil
+}
+
+// applyRealHoops completes all 100 basketball hoops (hoopfound/hoopscored + all-locations &
+// 5 county counters 49/18/14/14/5), writes (1, 5) in 0xe4fcc5fa UniqueCollectibles for
+// newly scored (0, 0) rows, raises the PS5-tested shot-stat floor (timesscored.basketball,
+// timesscored.basketballshot, streakbest.basketballscore >= 1), and ticks the Eris challenge
+// (challengescompleted.basketball = true) when all 100 hoops are scored
+// (Save Garage 1.49.0 engine/hoops.py:215-336; PS5-tested).
+func applyRealHoops(c *jsav.Container, st *statsEditor, colBytesOverride []byte) ([]byte, bool, []string, error) {
+	const (
+		nHoops  = 100
+		for100  = 90
+		allQual = "basketballhoopalllocations"
+	)
+	var newFound, newScored []int
+	present := 0
+	for n := 0; n < nHoops; n++ {
+		name := fmt.Sprintf("basketballhoop%d", n)
+		if v, ok := st.getBool("hoopfound", name, nil); ok {
+			present++
+			if !v {
+				newFound = append(newFound, n)
+			}
+		}
+		if v, ok := st.getBool("hoopscored", name, nil); ok && !v {
+			newScored = append(newScored, n)
+		}
+	}
+	if present == 0 {
+		return nil, false, nil, fmt.Errorf("no basketball hoop stats found in stats block")
+	}
+
+	applyKind := func(kind string, nums []int) {
+		if len(nums) == 0 {
+			return
+		}
+		byCounty := make(map[string]int64)
+		for _, n := range nums {
+			st.setBool(kind, fmt.Sprintf("basketballhoop%d", n), nil, true)
+			if cq := hoopCountyByNum[n]; cq != "" {
+				byCounty[cq]++
+			}
+		}
+		st.addInt(kind, allQual, nil, int64(len(nums)))
+		counties := make([]string, 0, len(byCounty))
+		for cq := range byCounty {
+			counties = append(counties, cq)
+		}
+		sort.Strings(counties)
+		for _, cq := range counties {
+			st.addInt(kind, cq, nil, byCounty[cq])
+		}
+	}
+	applyKind("hoopfound", newFound)
+	applyKind("hoopscored", newScored)
+
+	if len(newScored) > 0 {
+		if scoredAll, ok := st.getInt("hoopscored", allQual, nil); ok {
+			st.setFloat("totalprogressmade", allQual, nil, pct32(scoredAll, for100))
+		}
+	}
+
+	var totalScored int64
+	for n := 0; n < nHoops; n++ {
+		if v, ok := st.getBool("hoopscored", fmt.Sprintf("basketballhoop%d", n), nil); ok && v {
+			totalScored++
+		}
+	}
+
+	// Save Garage 1.49.0 scoring floor & Eris challenge (runs even on Apply-again when hoops were already marked)
+	shotsRaised := int64(0)
+	if totalScored > 0 {
+		shots, okS := st.getInt("timesscored", "basketball", nil)
+		jump, okJ := st.getInt("timesscored", "basketballshot", nil)
+		if okS && okJ && shots < totalScored {
+			add := totalScored - shots
+			st.setInt("timesscored", "basketball", nil, shots+add)
+			st.setInt("timesscored", "basketballshot", nil, jump+add)
+			shotsRaised = add
+		}
+		st.raiseToInt("streakbest", "basketballscore", nil, 1)
+	}
+	erisTicked := false
+	if totalScored >= nHoops {
+		if cur, ok := st.getBool("challengescompleted", "basketball", nil); ok && !cur {
+			st.setBool("challengescompleted", "basketball", nil, true)
+			erisTicked = true
+		}
+	}
+
+	// Update 0xe4fcc5fa UniqueCollectibles (1, 5) for newly scored hoops currently at (0, 0)
+	colBytes := colBytesOverride
+	if colBytes == nil {
+		var ok bool
+		colBytes, ok = c.BlockBytes(BlockCollectibles)
+		if !ok {
+			return nil, false, nil, fmt.Errorf("collectibles block 0xe4fcc5fa missing")
+		}
+	}
+	ent, err := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockCollectibles))
+	if err != nil {
+		return nil, false, nil, fmt.Errorf("resolve collectibles block 0xe4fcc5fa: %w", err)
+	}
+	uPath := jsav.ExpandBlockPath(ent, colBytes, KeyCollUnique)
+	uRaw, err := jsav.GetJSONPath(colBytes, uPath)
+	if err != nil {
+		return nil, false, nil, fmt.Errorf("read UniqueCollectibles in 0xe4fcc5fa: %w", err)
+	}
+	var uTab map[string]any
+	if err := json.Unmarshal([]byte(uRaw), &uTab); err != nil {
+		return nil, false, nil, fmt.Errorf("parse UniqueCollectibles: %w", err)
+	}
+	uKeys := extractUint32Data(uTab[KeyCollKeys])
+	uTime := extractInt64Data(uTab[KeyCollTime])
+	uFlags := extractInt64Data(uTab[KeyCollFlags])
+	if len(uKeys) == 0 || len(uKeys) != len(uTime) || len(uKeys) != len(uFlags) {
+		return nil, false, nil, fmt.Errorf("malformed UniqueCollectibles table in 0xe4fcc5fa")
+	}
+	uPos := make(map[uint32]int, len(uKeys))
+	for i, k := range uKeys {
+		if _, exists := uPos[k]; !exists {
+			uPos[k] = i
+		}
+	}
+
+	uDirtyTime := make(map[int]string)
+	uDirtyFlags := make(map[int]string)
+	for _, n := range newScored {
+		h := joaat.Hash(fmt.Sprintf("basketballhoop%d", n))
+		idx, ok := uPos[h]
+		if !ok {
+			continue
+		}
+		if uTime[idx] == 1 && uFlags[idx] == 5 {
+			continue
+		}
+		if uTime[idx] != 0 || uFlags[idx] != 0 {
+			continue
+		}
+		uDirtyTime[idx] = "1"
+		uDirtyFlags[idx] = "5"
+	}
+
+	nextCol := colBytes
+	colChanged := false
+	if len(uDirtyFlags) > 0 {
+		spliceCol := func(colKey string, dirty map[int]string) error {
+			rel := KeyCollUnique + "." + colKey
+			if _, isMap := uTab[colKey].(map[string]any); isMap {
+				rel += ".$data"
+			}
+			fullPath := jsav.ExpandBlockPath(ent, nextCol, rel)
+			origArr, err := jsav.GetJSONPath(nextCol, fullPath)
+			if err != nil {
+				return fmt.Errorf("read %s: %w", rel, err)
+			}
+			spliced, err := spliceJSONArrayTokens(origArr, dirty)
+			if err != nil {
+				return fmt.Errorf("splice %s: %w", rel, err)
+			}
+			nextCol, _, _, err = jsav.EditJSONPath(nextCol, fullPath, spliced, false)
+			return err
+		}
+		if err := spliceCol(KeyCollTime, uDirtyTime); err != nil {
+			return nil, false, nil, err
+		}
+		if err := spliceCol(KeyCollFlags, uDirtyFlags); err != nil {
+			return nil, false, nil, err
+		}
+		colChanged = true
+	}
+
+	erisNote := "already complete"
+	if erisTicked {
+		erisNote = "ticked true"
+	}
+	return nextCol, colChanged, []string{fmt.Sprintf("real hoops (basketball): +%d found, +%d scored (%d/100 across 5 counties, 0xe4fcc5fa +%d, shots floor +%d, Eris challenge %s)", len(newFound), len(newScored), totalScored, len(uDirtyFlags), shotsRaised, erisNote)}, nil
+}
+
 // EditRealCompletion applies one or more real game completion modules (stunts, robberies,
-// Hit 'n' Run VC races, proven collectibles) and recomputes the overall 100% completion
-// float in exact game float32 screen order so the game persists the progress on next save.
+// Hit 'n' Run VC races, proven collectibles, Top Fun drones, basketball hoops) and recomputes
+// the overall 100% completion float in exact game float32 screen order so the game persists
+// the progress on next save.
 func EditRealCompletion(raw []byte, opts RealCompletionOptions) ([]byte, []string, error) {
-	if !opts.Stunts && !opts.Robberies && !opts.Races && !opts.Collectibles {
+	if !opts.Stunts && !opts.Robberies && !opts.Races && !opts.Collectibles && !opts.Drones && !opts.Hoops {
 		return nil, nil, fmt.Errorf("no real completion option selected")
 	}
 	c, err := jsav.Parse(raw)
@@ -1246,6 +1515,26 @@ func EditRealCompletion(raw []byte, opts RealCompletionOptions) ([]byte, []strin
 	}
 	if opts.Collectibles {
 		b, changed, acts, err := applyRealCollectibles(c, st)
+		if err != nil {
+			return nil, nil, err
+		}
+		if changed {
+			replacements[BlockCollectibles] = b
+		}
+		actions = append(actions, acts...)
+	}
+	if opts.Drones {
+		droneRepl, acts, err := applyRealDrones(c, st)
+		if err != nil {
+			return nil, nil, err
+		}
+		for k, v := range droneRepl {
+			replacements[k] = v
+		}
+		actions = append(actions, acts...)
+	}
+	if opts.Hoops {
+		b, changed, acts, err := applyRealHoops(c, st, replacements[BlockCollectibles])
 		if err != nil {
 			return nil, nil, err
 		}

@@ -23,7 +23,7 @@ import (
 	"gta6-save-cli/internal/jsav"
 )
 
-const version = "1.6.0"
+const version = "1.6.1"
 
 func usage(w io.Writer) {
 	fmt.Fprintf(w, `gta6lab v%s — Zero-dependency GTA VI CLI Save Editor (PS5 / Xbox / Victory / Whiplash JSAV & ASAV)
@@ -37,7 +37,7 @@ Safety defaults:
 Commands:
   Phase 1 — Diagnostics, Doctor, Semantic Diff, Hash Lookup & Undo:
     gta6lab inspect     --file <save|zip> [--zip-entry <entry>] [--full]
-    gta6lab doctor      --file <save|zip> [--zip-entry <entry>] [--repair uids|parents|health|money-caps|make-spendable|remove-aircraft|clear-cheat-flag|strip-trackers|strip-outfit-hiders|unlock-state15|reset-vest|all] [--apply]
+    gta6lab doctor      --file <save|zip> [--zip-entry <entry>] [--repair uids|parents|dupes|health|money-caps|make-spendable|remove-aircraft|clear-cheat-flag|strip-trackers|strip-outfit-hiders|unlock-state15|reset-vest|all] [--apply]
     gta6lab diff        --a <save1> [--a-zip-entry <e>] --b <save2> [--b-zip-entry <e>]
     gta6lab hash        [--joaat <name>] [--hash <0x...>] [--find <text>] [--db <hashes.tsv>] [--max 50]
     gta6lab blocks      --file <save|zip> [--zip-entry <entry>] [--find <hash-or-text>]
@@ -48,7 +48,7 @@ Commands:
   Phase 2 — Core Safe Editors (Money, Player, World, Cheats):
     gta6lab money       --file <save|zip> [--zip-entry <entry>] [--lucia-cash N] [--jason-cash N] [--bank N] [--savings N] [--house-stash N] [--rainy-day N] [--clear-cheat-flag] [--make-spendable] [--max] [--force-frozen] [--apply]
     gta6lab player      --file <save|zip> [--zip-entry <entry>] [--active lucia|jason] [--health N] [--max-health N] [--armour N] [--relationship N] [--rel-level 0..4] [--rel-locked true|false] [--criminal-profile F] [--lucia-profile F] [--jason-profile F] [--unlock-phone-apps] [--apply]
-    gta6lab world       --file <save|zip> [--zip-entry <entry>] [--time HH:MM:SS] [--date YYYY-MM-DD] [--teleport x,y,z|place] [--reveal-map] [--fog-from <donor>] [--apply]
+    gta6lab world       --file <save|zip> [--zip-entry <entry>] [--time HH:MM:SS] [--date YYYY-MM-DD] [--teleport x,y,z|place] [--reveal-map [--leave-region <name|auto>]] [--fog-from <donor>] [--apply]
     gta6lab cheats      --file <save|zip> [--zip-entry <entry>] [--set cheats|achievements|all|0x...] [--allow-before-ending] [--apply]
 
   Phase 3 — Armory, Consumables, Tools & Wardrobe:
@@ -61,7 +61,7 @@ Commands:
 
   Phase 5 — Presets (100%% & Modded), Real 100%% Completion, Recipes & Layer-2 ASAV:
     gta6lab preset      --file <save|zip> [--zip-entry <entry>] --name <100pct|modded-mega|clean-doctor> [--keep-aircraft] [--force-frozen] [--apply]
-    gta6lab complete    --file <save|zip> [--zip-entry <entry>] [--real-stunts] [--real-robberies] [--real-races] [--real-collectibles] [--real-all] [--overall 0..100] [--story 0..100] [--apply]
+    gta6lab complete    --file <save|zip> [--zip-entry <entry>] [--real-stunts] [--real-robberies] [--real-races] [--real-collectibles] [--real-drones] [--real-hoops] [--real-all] [--overall 0..100] [--story 0..100] [--apply]
     gta6lab recipe      --file <save|zip> [--zip-entry <entry>] --recipe <preset.json> [--apply]
     gta6lab asav-inspect --file <asav|zip> [--zip-entry <entry>]
     gta6lab asav-decrypt --file <asav|zip> [--zip-entry <entry>] --key-file <keys.json> --out <SARC.jsav> [--force]
@@ -269,7 +269,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 		file := fs.String("file", "", "Path to decoded GTA VI JSAV save or ZIP")
 		ze := fs.String("zip-entry", "", "Optional entry inside ZIP")
-		repair := fs.String("repair", "", "Comma-separated repairs: uids, parents, health, money-caps, make-spendable, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all (all runs: uids, parents, health, money-caps)")
+		repair := fs.String("repair", "", "Comma-separated repairs: uids, parents, dupes, health, money-caps, make-spendable, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all (all runs: uids, parents, health, money-caps)")
 		apply := fs.Bool("apply", false, "Commit repairs (default: dry-run preview)")
 		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
 			return code
@@ -709,7 +709,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		timeStr := fs.String("time", "", "Set world clock HH:MM[:SS]")
 		dateStr := fs.String("date", "", "Set world date YYYY-MM-DD")
 		tp := fs.String("teleport", "", "[EXPERIMENTAL — failed PS5 test in Save Garage 1.49.0; moves active character only] Teleport to 'x,y,z', preset, or Leonida POI name")
-		revealMap := fs.Bool("reveal-map", false, "Reveal all 889 Fog of War regions from synced catalog (no donor needed)")
+		revealMap := fs.Bool("reveal-map", false, "Reveal all 889 Fog of War regions (52 named + 837 cells, built-in offline) & set Region visited (0x0f4a0603) stats")
+		leaveRegion := fs.String("leave-region", "", "With --reveal-map: leave 1 unvisited named region unrevealed (e.g. 'auto' or 'Maroon Key') so you can trigger the map-explore trophy yourself")
 		fogFrom := fs.String("fog-from", "", "Optional donor save/ZIP whose Fog of War block will be copied")
 		fogFromZE := fs.String("fog-from-zip-entry", "", "Optional ZIP entry for --fog-from")
 		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
@@ -718,6 +719,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		if *file == "" {
 			fmt.Fprintln(stderr, "error: --file is required")
+			return 1
+		}
+		if *leaveRegion != "" && !*revealMap {
+			fmt.Fprintln(stderr, "error: --leave-region must be used together with --reveal-map")
 			return 1
 		}
 		var fogDonor []byte
@@ -767,7 +772,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if *revealMap {
 			fogIn := loadCatalogFogRegions("")
 			var fogActs []string
-			next, fogActs, err = gta6.RevealAllFog(next, fogIn)
+			next, fogActs, err = gta6.RevealAllFogWithOptions(next, fogIn, *leaveRegion)
 			if err != nil {
 				fmt.Fprintln(stderr, "error:", err)
 				return 1
@@ -1225,7 +1230,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		realRobberies := fs.Bool("real-robberies", false, "Complete all 149 writable robberies + 13 likely vaults in Discovery (0x940e954d) + all robbery counters")
 		realRaces := fs.Bool("real-races", false, "[EXPERIMENTAL — requires game-created VC pool 0x84f50707] Complete Hit 'n' Run VC races (10 ContentIds) + Mud Club (1 ContentId if pool present) + ScriptContentPersistent (0xc5c89169)")
 		realCollectibles := fs.Bool("real-collectibles", false, "Mark proven collectibles in 0xe4fcc5fa (12 magazines, 480 cards, 34 luxury watches) + counters")
-		realAll := fs.Bool("real-all", false, "Apply all four real completion modules (--real-stunts, --real-robberies, --real-races, --real-collectibles)")
+		realDrones := fs.Bool("real-drones", false, "Complete all 14 Top Fun Drone venues x 3 routes (42 time trials) + 14 venue fee unlocks (Save Garage 1.49.0, PS5-tested)")
+		realHoops := fs.Bool("real-hoops", false, "Score all 100 basketball hoops + 5 county counters + 0xe4fcc5fa (1,5) + shot-stat floor + Eris challenge (Save Garage 1.49.0, PS5-tested)")
+		realAll := fs.Bool("real-all", false, "Apply all six real completion modules (--real-stunts, --real-robberies, --real-races, --real-collectibles, --real-drones, --real-hoops)")
 		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
 		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
 			return code
@@ -1248,8 +1255,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			Robberies:    *realRobberies || *realAll,
 			Races:        *realRaces || *realAll,
 			Collectibles: *realCollectibles || *realAll,
+			Drones:       *realDrones || *realAll,
+			Hoops:        *realHoops || *realAll,
 		}
-		if realOpts.Stunts || realOpts.Robberies || realOpts.Races || realOpts.Collectibles {
+		if realOpts.Stunts || realOpts.Robberies || realOpts.Races || realOpts.Collectibles || realOpts.Drones || realOpts.Hoops {
 			var rActs []string
 			cur, rActs, err = gta6.EditRealCompletion(cur, realOpts)
 			if err != nil {
@@ -1274,8 +1283,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 			actions = append(actions, cActs...)
 		}
-		if len(actions) == 0 && !realOpts.Stunts && !realOpts.Robberies && !realOpts.Races && !realOpts.Collectibles {
-			fmt.Fprintln(stderr, "error: pass at least one of --real-stunts, --real-robberies, --real-races, --real-collectibles, --real-all, --overall, or --story")
+		if len(actions) == 0 && !realOpts.Stunts && !realOpts.Robberies && !realOpts.Races && !realOpts.Collectibles && !realOpts.Drones && !realOpts.Hoops {
+			fmt.Fprintln(stderr, "error: pass at least one of --real-stunts, --real-robberies, --real-races, --real-collectibles, --real-drones, --real-hoops, --real-all, --overall, or --story")
 			return 1
 		}
 		return finishMutation(t, raw, cur, actions, *apply, stdout, stderr)

@@ -26,6 +26,7 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 # Save Doctor diagnostics + surgical repairs (preview by default, add --apply to write)
 .\bin\gta6lab.exe doctor --file .\SARC0000
 .\bin\gta6lab.exe doctor --file .\SARC0000 --repair parents,health,money-caps --apply
+.\bin\gta6lab.exe doctor --file .\SARC0000 --repair dupes --apply              # [Experimental] Drop exact duplicate rows & repeated $0xabb1e011 entries (Save Garage 1.49.0)
 .\bin\gta6lab.exe doctor --file .\SARC0000 --repair make-spendable --apply
 .\bin\gta6lab.exe doctor --file .\SARC0000 --repair remove-aircraft --apply
 
@@ -56,7 +57,9 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 # Strip excess/foreign checking stacks (>100 stacks can lock spending in-game) and refill the 4 normal boxes to $2,000,000
 .\bin\gta6lab.exe money --file .\SARC0000 --make-spendable --apply
 .\bin\gta6lab.exe player --file .\SARC0000 --active jason --health 250 --armour 150 --relationship 100 --rel-locked false --lucia-profile 0.25 --jason-profile 0.25 --unlock-phone-apps --apply
-.\bin\gta6lab.exe world --file .\SARC0000 --time 18:30:00 --date 2026-12-02 --teleport "vice-beach" --reveal-map --apply
+.\bin\gta6lab.exe world --file .\SARC0000 --time 18:30:00 --date 2026-12-02 --reveal-map --apply
+# Leave 1 unvisited named region unrevealed/unvisited for the map-explore trophy (built-in 889 regions + 52 Region visited stats):
+.\bin\gta6lab.exe world --file .\SARC0000 --reveal-map --leave-region auto --apply
 .\bin\gta6lab.exe cheats --file .\SARC0000 --set cheats --allow-before-ending --apply
 ```
 
@@ -95,10 +98,10 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 # One-command 100% + Modded Mega preset (adds all 62 cheats incl. Super Jump, max cash/bank/savings, max ammo, all 8 PS5 consumables, armour 150, strips risky aircraft)
 .\bin\gta6lab.exe preset --file .\SARC0006 --name modded-mega --apply
 
-# Real 100% completion edits (persists across saves! 130th stunt jump 0x60b335d5 + all 397 stunts, 149 robberies + 13 vaults, Hit 'n' Run VC races, proven collectibles)
+# Real 100% completion edits (persists across saves! Save Garage 1.49.0 sync: 130th stunt jump 0x60b335d5 + all 397 stunts, 149 robberies + 13 vaults, Hit 'n' Run VC 10 ContentIds + Mud Club, proven collectibles, 42 Top Fun drone routes + 14 fee unlocks, 100 basketball hoops + shot floor + Eris challenge)
 .\bin\gta6lab.exe complete --file .\SARC0000 --real-all --apply
-.\bin\gta6lab.exe complete --file .\SARC0000 --real-stunts --real-robberies --real-races --real-collectibles --apply
-# Redirect an oversized Autosave (memory.dat > 2,080,000 bytes) edit cleanly to a manual save slot:
+.\bin\gta6lab.exe complete --file .\SARC0000 --real-stunts --real-robberies --real-races --real-collectibles --real-drones --real-hoops --apply
+# Redirect an oversized Autosave (memory.dat > 2,080,000 bytes) edit cleanly to a manual save slot [untested on PS5]:
 .\bin\gta6lab.exe complete --file .\memory.dat --real-all --out-manual .\SARC0000 --apply
 
 .\bin\gta6lab.exe complete --file .\SARC0000 --overall 100 --story 100 --apply
