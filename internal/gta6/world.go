@@ -215,9 +215,9 @@ func EditWorld(raw []byte, req WorldEdit) ([]byte, []string, error) {
 			}
 		}
 
-		note := ""
+		note := " [EXPERIMENTAL — failed PS5 test in Save Garage 1.49.0; moves active character only]"
 		if syncedSpawn {
-			note += " (synced ActivePed + ScriptInitialSpawn)"
+			note = " (synced ActivePed + ScriptInitialSpawn)" + note
 		}
 		if isApprox {
 			note += " (warning: reference Z height is approximate; verify in-game)"

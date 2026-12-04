@@ -39,6 +39,12 @@ type StolenVehicleEntry struct {
 	Notes         []string `json:"notes,omitempty"`
 }
 
+// CrashProneVehicleModels lists models known to crash the game if added or kept
+// (Save Garage 1.49.0 engine/garage.py:228: CR5013 crane 0x5e2e6cb6).
+var CrashProneVehicleModels = map[uint32]string{
+	0x5e2e6cb6: "CR5013 crane",
+}
+
 // StolenOnlyParts lists tracker / stolen-only word hashes stripped when keeping a stolen car
 // (Save Garage garage.py:341 OMITTED_PARTS + Neon Tide v0.6.14 Keep-it tracker removal).
 var StolenOnlyParts = map[uint32]bool{
@@ -251,11 +257,20 @@ func ListStolenVehicles(raw []byte) ([]StolenVehicleEntry, error) {
 		if RiskyAircraftModels[modH] || RiskyAircraftModels[itemH] {
 			excluded = true
 		}
+		crashName, isCrashProne := CrashProneVehicleModels[modH]
+		if !isCrashProne {
+			crashName, isCrashProne = CrashProneVehicleModels[itemH]
+		}
+		if isCrashProne {
+			excluded = true
+		}
 		alreadyOwned := ownedModels[modH] || ownedItems[itemH] || ownedItems[modH]
 		keepable := !alreadyOwned && !excluded && itemH != 0
 		skipReason := ""
 		if alreadyOwned {
 			skipReason = "model already owned in garage"
+		} else if isCrashProne {
+			skipReason = fmt.Sprintf("excluded crash-prone model (%s 0x%08x — crashes PS5 per Save Garage 1.49.0)", crashName, modH)
 		} else if excluded {
 			skipReason = fmt.Sprintf("excluded class (%s — boats, aircraft, bicycles, trains, trailers not keepable)", cls)
 		}

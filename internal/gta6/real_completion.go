@@ -761,9 +761,10 @@ func applyRealRobberies(c *jsav.Container, st *statsEditor) ([]byte, bool, []str
 	return newDisc, true, []string{fmt.Sprintf("real robberies: updated %d + appended %d Discovery FlagState entries (149 locations + 13 likely vaults)", updatedLocs, appendedLocs)}, nil
 }
 
-// applyRealRaces completes all 9 Hit 'n' Run VC races in stats, ContentPools (0xba7a26ca,
-// pool 0x84f50707), and ScriptContentPersistent (0xc5c89169), matching Save Garage
-// engine/activities2.py:611-688 (PS5-tested: unlocks Front & Rear Underglow).
+// applyRealRaces completes Hit 'n' Run VC races (and Mud Club ContentId when pool 0x9ec1083f exists)
+// in stats, ContentPools (0xba7a26ca, pool 0x84f50707), and ScriptContentPersistent (0xc5c89169),
+// matching Save Garage 1.49.0 engine/activities2.py:332-339, 709-858.
+// V1: Refuses cleanly BEFORE modifying any stats if ContentPools or VC pool 0x84f50707 is missing.
 func applyRealRaces(c *jsav.Container, st *statsEditor) (map[uint32][]byte, []string, error) {
 	const (
 		vcFinished uint32 = 0x5bf7f75e
@@ -771,6 +772,123 @@ func applyRealRaces(c *jsav.Container, st *statsEditor) (map[uint32][]byte, []st
 		vcSecond   uint32 = 0x7437b693
 		vcThird    uint32 = 0xafe8c284
 	)
+
+	// V1: Validate ContentPools (0xba7a26ca) and game-created VC pool (0x84f50707) BEFORE mutating any stats!
+	poolBytes, hasPools := c.BlockBytes(BlockContentPools)
+	if !hasPools {
+		return nil, nil, fmt.Errorf("ContentPools block 0xba7a26ca missing: the game must create the Hit 'n' Run VC pool (0x84f50707) before --real-races can run")
+	}
+	poolBody, okDec, pErr := c.DecodeBlock(BlockContentPools)
+	if pErr != nil || !okDec || poolBody == nil {
+		return nil, nil, fmt.Errorf("ContentPools block 0xba7a26ca unreadable (layout_changed)")
+	}
+	states, okStates := poolBody["$0x86ed7191"].([]any)
+	if !okStates {
+		return nil, nil, fmt.Errorf("ContentPools contentPoolStates ($0x86ed7191) missing (layout_changed)")
+	}
+	vcIdx, offroadIdx := -1, -1
+	for i, rawSt := range states {
+		sm, ok := rawSt.(map[string]any)
+		if !ok {
+			continue
+		}
+		k, _ := sm["$key"].(string)
+		if strings.EqualFold(k, "0x84f50707") {
+			vcIdx = i
+		} else if strings.EqualFold(k, "0x9ec1083f") {
+			offroadIdx = i
+		}
+	}
+	if vcIdx < 0 {
+		return nil, nil, fmt.Errorf("Hit 'n' Run VC pool (0x84f50707) not found in ContentPools (0xba7a26ca): the game must create the VC pool first before --real-races can run")
+	}
+	if vcMap, ok := states[vcIdx].(map[string]any); !ok {
+		return nil, nil, fmt.Errorf("Hit 'n' Run VC pool (0x84f50707) malformed (layout_changed)")
+	} else if _, okArr := vcMap["$0xee18971a"].([]any); !okArr {
+		return nil, nil, fmt.Errorf("Hit 'n' Run VC pool (0x84f50707) missing contentUnlocks ($0xee18971a) (layout_changed)")
+	}
+
+	// Update ContentPools (10 VC ContentIds in 0x84f50707 + 1 Mud Club ContentId in 0x9ec1083f if present)
+	repl := make(map[uint32][]byte)
+	var poolAdded, mudAdded, bestUpdated, bestAdded int
+	type pair struct {
+		cid int64
+		u   uint32
+	}
+	pEnt, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockContentPools))
+	nextPool := poolBytes
+	poolChanged := false
+
+	appendPoolEntries := func(poolIdx int, contentIDs []int64) (int, error) {
+		sm, ok := states[poolIdx].(map[string]any)
+		if !ok {
+			return 0, nil
+		}
+		arr, okArr := sm["$0xee18971a"].([]any)
+		if !okArr {
+			return 0, nil
+		}
+		have := make(map[pair]bool, len(arr))
+		for _, el := range arr {
+			em, ok := el.(map[string]any)
+			if !ok {
+				continue
+			}
+			cid, okC := asInt64(em["$0x7ba4461c"])
+			um, _ := em["$0x98bab591"].(map[string]any)
+			ds, _ := um["$data"].(string)
+			uh, errH := joaat.ParseHash(ds)
+			if okC && errH == nil {
+				have[pair{cid, uh}] = true
+			}
+		}
+		var newElems []string
+		for _, cid := range contentIDs {
+			for _, u := range []uint32{vcFinished, vcFirst, vcSecond, vcThird} {
+				if !have[pair{cid, u}] {
+					newElems = append(newElems, fmt.Sprintf(`{"$0x7ba4461c":%d,"$0x98bab591":{"$data":"0x%08x"}}`, cid, u))
+				}
+			}
+		}
+		if len(newElems) == 0 {
+			return 0, nil
+		}
+		arrPath := jsav.ExpandBlockPath(pEnt, nextPool, fmt.Sprintf("$0x86ed7191.%d.$0xee18971a", poolIdx))
+		curArr, err := jsav.GetJSONPath(nextPool, arrPath)
+		if err != nil {
+			return 0, fmt.Errorf("read ContentPools array[%d]: %w", poolIdx, err)
+		}
+		trimmed := strings.TrimSpace(curArr)
+		sep := ","
+		if strings.TrimSpace(trimmed[1:len(trimmed)-1]) == "" {
+			sep = ""
+		}
+		joined := trimmed[:len(trimmed)-1] + sep + strings.Join(newElems, ",") + "]"
+		var errEdit error
+		nextPool, _, _, errEdit = jsav.EditJSONPath(nextPool, arrPath, joined, false)
+		if errEdit != nil {
+			return 0, fmt.Errorf("update ContentPools 0xba7a26ca[%d]: %w", poolIdx, errEdit)
+		}
+		poolChanged = true
+		return len(newElems), nil
+	}
+
+	var errPool error
+	poolAdded, errPool = appendPoolEntries(vcIdx, hitNRunVCContentIDs)
+	if errPool != nil {
+		return nil, nil, errPool
+	}
+	if offroadIdx >= 0 {
+		mudAdded, errPool = appendPoolEntries(offroadIdx, mudClubContentIDs)
+		if errPool != nil {
+			return nil, nil, errPool
+		}
+	}
+	if poolChanged {
+		repl[BlockContentPools] = nextPool
+	}
+
+	// Now mutate stats (safe because ContentPools VC pool check passed!)
 	newWon := int64(0)
 	for _, r := range hitNRunVCRaces {
 		if cur, ok := st.getInt("raceswon", r, nil); ok && cur == 0 {
@@ -794,78 +912,6 @@ func applyRealRaces(c *jsav.Container, st *statsEditor) (map[uint32][]byte, []st
 	if newWon > 0 {
 		if totalStory, ok := st.addInt("uniqueraceswon", uint32(0), nil, newWon); ok {
 			st.setFloat("totalprogressmade", "uniqueraceswon", nil, pct32(totalStory, 30))
-		}
-	}
-
-	repl := make(map[uint32][]byte)
-	var poolAdded, bestUpdated, bestAdded int
-
-	// 1. ContentPools (0xba7a26ca): pool "0x84f50707" -> $0x86ed7191[i].$0xee18971a
-	if poolBytes, ok := c.BlockBytes(BlockContentPools); ok {
-		poolBody, okDec, _ := c.DecodeBlock(BlockContentPools)
-		if okDec && poolBody != nil {
-			states, _ := poolBody["$0x86ed7191"].([]any)
-			vcIdx := -1
-			for i, rawSt := range states {
-				sm, ok := rawSt.(map[string]any)
-				if !ok {
-					continue
-				}
-				if k, _ := sm["$key"].(string); strings.EqualFold(k, "0x84f50707") {
-					vcIdx = i
-					break
-				}
-			}
-			if vcIdx >= 0 {
-				sm := states[vcIdx].(map[string]any)
-				arr, _ := sm["$0xee18971a"].([]any)
-				type pair struct {
-					cid int64
-					u   uint32
-				}
-				have := make(map[pair]bool, len(arr))
-				for _, el := range arr {
-					em, ok := el.(map[string]any)
-					if !ok {
-						continue
-					}
-					cid, okC := asInt64(em["$0x7ba4461c"])
-					um, _ := em["$0x98bab591"].(map[string]any)
-					ds, _ := um["$data"].(string)
-					uh, errH := joaat.ParseHash(ds)
-					if okC && errH == nil {
-						have[pair{cid, uh}] = true
-					}
-				}
-				var newElems []string
-				for _, cid := range hitNRunVCContentIDs {
-					for _, u := range []uint32{vcFinished, vcFirst, vcSecond, vcThird} {
-						if !have[pair{cid, u}] {
-							newElems = append(newElems, fmt.Sprintf(`{"$0x7ba4461c":%d,"$0x98bab591":{"$data":"0x%08x"}}`, cid, u))
-						}
-					}
-				}
-				if len(newElems) > 0 {
-					pEnt, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockContentPools))
-					arrPath := jsav.ExpandBlockPath(pEnt, poolBytes, fmt.Sprintf("$0x86ed7191.%d.$0xee18971a", vcIdx))
-					curArr, err := jsav.GetJSONPath(poolBytes, arrPath)
-					if err != nil {
-						return nil, nil, fmt.Errorf("read ContentPools VC array: %w", err)
-					}
-					trimmed := strings.TrimSpace(curArr)
-					sep := ","
-					if strings.TrimSpace(trimmed[1:len(trimmed)-1]) == "" {
-						sep = ""
-					}
-					joined := trimmed[:len(trimmed)-1] + sep + strings.Join(newElems, ",") + "]"
-					nextPool, _, _, err := jsav.EditJSONPath(poolBytes, arrPath, joined, false)
-					if err != nil {
-						return nil, nil, fmt.Errorf("update ContentPools 0xba7a26ca: %w", err)
-					}
-					repl[BlockContentPools] = nextPool
-					poolAdded = len(newElems)
-				}
-			}
 		}
 	}
 
@@ -938,7 +984,7 @@ func applyRealRaces(c *jsav.Container, st *statsEditor) (map[uint32][]byte, []st
 		}
 	}
 
-	return repl, []string{fmt.Sprintf("real races (Hit 'n' Run VC): newly won %d/9 VC races, ContentPools +%d entries, ScriptContentPersistent +%d/%d updated (Front & Rear Underglow)", newWon, poolAdded, bestAdded, bestUpdated)}, nil
+	return repl, []string{fmt.Sprintf("real races (Hit 'n' Run VC + Save Garage 1.49.0): newly won %d/9 VC races, ContentPools +%d VC (10 ContentIds) +%d Mud Club entries, ScriptContentPersistent +%d/%d updated (Front & Rear Underglow)", newWon, poolAdded, mudAdded, bestAdded, bestUpdated)}, nil
 }
 
 // readSaveTimestampSec reads the save's real Unix timestamp from ScriptInitialSpawn

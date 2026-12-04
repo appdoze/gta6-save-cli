@@ -255,6 +255,7 @@ var hitNRunVCRaces = []uint32{
 	0x35dfe3cc,
 }
 
+// Save Garage 1.49.0 activities2.py:332-338: 7 VC_CONTENT + 3 VC_SEEN = 10 VC ContentIds, plus 1 Mud Club ContentId
 var hitNRunVCContentIDs = []int64{
 	6334385001094751131,
 	521774534752102351,
@@ -263,6 +264,44 @@ var hitNRunVCContentIDs = []int64{
 	3450806930772571095,
 	2413104552787650522,
 	5902656830207047447,
+	566092368577751366,
+	5011198388505251623,
+	6317117338289436623,
+}
+
+var mudClubContentIDs = []int64{
+	2039622518256011525,
+}
+
+var allRaceHashes = []uint32{
+	0x063f3aef, 0x138ed13e, 0x1545ad16, 0x1759b54c, 0x1cd960c4, 0x2c40df1a, 0x2df90ee6, 0x35dfe3cc,
+	0x3998e6ec, 0x39ef7a77, 0x3a97b294, 0x3bc1fa0e, 0x3cb1207f, 0x40500734, 0x45ed32eb, 0x4849131c,
+	0x520f3da1, 0x62fc6d09, 0x7a88f79b, 0x8a528867, 0x933828f9, 0x959544ac, 0x968b33a9, 0xa9710164,
+	0xaad55c3d, 0xb9dffa52, 0xba1e9b50, 0xbc6ebba5, 0xbf54853b, 0xc84cb7ac, 0xc85c8052, 0xcd8a21a6,
+	0xd88ca927, 0xdc4de70d, 0xe2b74c00, 0xe9bf7da0, 0xecd5c9f9, 0xf2f6f630, 0xf600aec8, 0xfc237a04,
+	0xff7f818a,
+}
+
+var droneVenues = []string{
+	"ambrosia", "balsero", "buckskinswamp", "capri", "daltonisland", "downtown", "draperisland",
+	"hamlet", "millport", "moreausawmill", "portgellhorn", "vicebeach", "waningsands", "watsonbay",
+}
+
+var droneFeeUnlockNames = []string{
+	"unlock_story000_drone_racing_payment_ambrosia_paid",
+	"unlock_story000_drone_racing_payment_balsero_paid",
+	"unlock_story000_drone_racing_payment_buckskin_swamp_paid",
+	"unlock_story000_drone_racing_payment_capri_paid",
+	"unlock_story000_drone_racing_payment_dalton_island_paid",
+	"unlock_story000_drone_racing_payment_downtown_paid",
+	"unlock_story000_drone_racing_payment_draper_island_paid",
+	"unlock_story000_drone_racing_payment_hamlet_paid",
+	"unlock_story000_drone_racing_payment_millport_paid",
+	"unlock_story000_drone_racing_payment_moreau_paid",
+	"unlock_story000_drone_racing_payment_port_gellhorn_paid",
+	"unlock_story000_drone_racing_payment_vice_beach_paid",
+	"unlock_story000_drone_racing_payment_waning_sands_paid",
+	"unlock_story000_drone_racing_payment_watson_bay_paid",
 }
 
 var hitNRunVCBestKeys = []uint32{

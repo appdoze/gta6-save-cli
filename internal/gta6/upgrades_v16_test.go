@@ -162,7 +162,7 @@ func TestUpgrade1_RealCompletion(t *testing.T) {
 	if len(writableRobberyLocs) != 149 || len(likelyVaultBanks) != 13 {
 		t.Fatalf("unexpected robbery counts: locs=%d vaults=%d", len(writableRobberyLocs), len(likelyVaultBanks))
 	}
-	if len(hitNRunVCRaces) != 9 || len(hitNRunVCContentIDs) != 7 || len(hitNRunVCBestKeys) != 7 {
+	if len(hitNRunVCRaces) != 9 || len(hitNRunVCContentIDs) != 10 || len(hitNRunVCBestKeys) != 7 {
 		t.Fatalf("unexpected VC race counts")
 	}
 	if len(provenMagazineHashes) != 12 || len(provenWatchHashes) != 34 || len(provenCardHashes) != 480 {
@@ -267,8 +267,8 @@ func TestUpgrade1_RealCompletion(t *testing.T) {
 	}
 	poolsM, _, _ := c.DecodeBlock(BlockContentPools)
 	vcPool := poolsM["$0x86ed7191"].([]any)[0].(map[string]any)["$0xee18971a"].([]any)
-	if len(vcPool) != 28 {
-		t.Fatalf("expected 28 VC ContentPools entries, got %d", len(vcPool))
+	if len(vcPool) != 40 {
+		t.Fatalf("expected 40 VC ContentPools entries (10 ContentIds x 4), got %d", len(vcPool))
 	}
 	spM, _, _ := c.DecodeBlock(BlockScriptPersistent)
 	vcBest := spM["$0x45a134ec"].(map[string]any)["$0x0924889d"].([]any)

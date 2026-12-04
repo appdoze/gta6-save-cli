@@ -26,8 +26,8 @@ type PlayerEdit struct {
 	Relationship    *int64   // 0..100
 	RelLevel        *int64   // 0..4
 	RelLocked       *bool
-	LuciaProfile    *float64 // -100..0.25 (Save Garage engine/player.py:125, $0x22a87829.$0xdad204f6 -> $0x177caa16)
-	JasonProfile    *float64 // -100..0.25 (Save Garage engine/player.py:125, $0x22a87829.$0xdad204f6 -> $0x177caa16)
+	LuciaProfile    *float64 // -100..+10 (real saves & Astra XO; Save Garage uses -100..0.25; $0x22a87829.$0xdad204f6 -> $0x177caa16)
+	JasonProfile    *float64 // -100..+10 (real saves & Astra XO; Save Garage uses -100..0.25; $0x22a87829.$0xdad204f6 -> $0x177caa16)
 	UnlockPhoneApps bool     // ORs phone apps bitfield ($0x13964c2c in 0x96f1a1c3) with 8111 (unlocks Scooter Bros early)
 }
 
@@ -207,6 +207,9 @@ func EditPlayer(raw []byte, req PlayerEdit) ([]byte, []string, error) {
 					return nil, nil, fmt.Errorf("attributeSet entry for %s missing from 0x22a87829 (attributes_layout)", pr.label)
 				}
 				sm := attrSets[idx].(map[string]any)
+				if lockVal, okLock := asInt64(sm["$0x5a5b3473"]); okLock && lockVal == 3 {
+					return nil, nil, fmt.Errorf("%s criminal profile is permanently locked Irredeemable ($0x5a5b3473 == 3); refusing to overwrite", pr.label)
+				}
 				if _, okF := asFloat64(sm["$0x177caa16"]); !okF {
 					return nil, nil, fmt.Errorf("%s criminal profile $0x177caa16 missing or non-numeric (layout_changed)", pr.label)
 				}

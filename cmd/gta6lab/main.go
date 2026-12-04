@@ -32,7 +32,7 @@ Safety defaults:
   - Every mutating command previews changes in DRY-RUN mode by default.
   - Pass --apply to commit changes atomically with .orig.bak + timestamped .bak snapshots.
   - Works directly on raw SARC0000/memory.dat files OR inside decoded ZIPs via --zip-entry.
-  - Pass --out-manual <path> on any mutating command to redirect an oversized memory.dat Autosave edit into a manual save slot (e.g. SARC0000) without touching memory.dat.
+  - Pass --out-manual <path> on any mutating command [untested on PS5] to redirect an oversized memory.dat Autosave edit into a manual save slot (e.g. SARC0000) without touching memory.dat.
 
 Commands:
   Phase 1 — Diagnostics, Doctor, Semantic Diff, Hash Lookup & Undo:
@@ -638,12 +638,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		hp := fs.Float64("health", -1, "Set current health (1..250)")
 		maxHP := fs.Float64("max-health", -1, "Set max health (50..250)")
 		arm := fs.Float64("armour", -1, "Set worn vest armour (0..150)")
-		rel := fs.Int64("relationship", -1, "Set relationship score (0..100)")
+		rel := fs.Int64("relationship", -1, "Set relationship score (0..100; note: relationship & criminal profile affect the story ending)")
 		relLvl := fs.Int64("rel-level", -1, "Set relationship level (0..4)")
 		relLock := fs.String("rel-locked", "", "Set relationship locked: true or false (false also clears disabled $0xa166f47a)")
-		crimProf := fs.Float64("criminal-profile", 0, "Set both Lucia & Jason criminal profile (-100..10; new game = -25)")
-		luProf := fs.Float64("lucia-profile", 0, "Set Lucia criminal profile (-100..10; new game = -25)")
-		jaProf := fs.Float64("jason-profile", 0, "Set Jason criminal profile (-100..10; new game = -25)")
+		crimProf := fs.Float64("criminal-profile", 0, "Set both Lucia & Jason criminal profile (-100..+10; new game = -25; respects $0x5a5b3473==3 Irredeemable lock; affects story ending)")
+		luProf := fs.Float64("lucia-profile", 0, "Set Lucia criminal profile (-100..+10; respects Irredeemable lock; affects story ending)")
+		jaProf := fs.Float64("jason-profile", 0, "Set Jason criminal profile (-100..+10; respects Irredeemable lock; affects story ending)")
 		unlockPhone := fs.Bool("unlock-phone-apps", false, "OR phone apps bitfield ($0x13964c2c) with 8111 (unlocks Scooter Bros early)")
 		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
 		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
@@ -708,7 +708,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		ze := fs.String("zip-entry", "", "Optional ZIP entry")
 		timeStr := fs.String("time", "", "Set world clock HH:MM[:SS]")
 		dateStr := fs.String("date", "", "Set world date YYYY-MM-DD")
-		tp := fs.String("teleport", "", "Teleport to 'x,y,z', preset, or any of the 2,825 Leonida POI names")
+		tp := fs.String("teleport", "", "[EXPERIMENTAL — failed PS5 test in Save Garage 1.49.0; moves active character only] Teleport to 'x,y,z', preset, or Leonida POI name")
 		revealMap := fs.Bool("reveal-map", false, "Reveal all 889 Fog of War regions from synced catalog (no donor needed)")
 		fogFrom := fs.String("fog-from", "", "Optional donor save/ZIP whose Fog of War block will be copied")
 		fogFromZE := fs.String("fog-from-zip-entry", "", "Optional ZIP entry for --fog-from")
@@ -993,17 +993,30 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 			cur := raw
 			var actions []string
+			skipExisting := (q == "all")
+			var skipped []string
 			for _, spec := range specs {
 				if *plateText != "" {
 					spec.Plate = *plateText
 				}
-				var msg string
-				cur, msg, err = gta6.AddStockVehicle(cur, spec, *allowAir, *allowExp)
-				if err != nil {
-					fmt.Fprintln(stderr, "error:", err)
+				nextCur, msg, addErr := gta6.AddStockVehicle(cur, spec, *allowAir, *allowExp)
+				if addErr != nil {
+					if skipExisting && strings.Contains(addErr.Error(), "already contains") {
+						skipped = append(skipped, spec.Name)
+						continue
+					}
+					fmt.Fprintln(stderr, "error:", addErr)
 					return 1
 				}
+				cur = nextCur
 				actions = append(actions, msg+" [PS5-tested: call via ScooterBrothers app; too large to drive out of garage door]")
+			}
+			if len(actions) == 0 && len(skipped) > 0 {
+				fmt.Fprintf(stderr, "error: garage already contains all big vehicles (%s)\n", strings.Join(skipped, ", "))
+				return 1
+			}
+			for _, sk := range skipped {
+				actions = append(actions, fmt.Sprintf("skipped %s (already in garage)", sk))
 			}
 			return finishMutation(t, raw, cur, actions, *apply, stdout, stderr)
 		}
@@ -1210,7 +1223,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		story := fs.Float64("story", -1, "Set cached STORY COMPLETION float (0..100)")
 		realStunts := fs.Bool("real-stunts", false, "Complete all 397 stunts (130 stunt jumps incl. 130th 0x60b335d5, 25 base jumps, 242 bridges/knife flights) + county counters")
 		realRobberies := fs.Bool("real-robberies", false, "Complete all 149 writable robberies + 13 likely vaults in Discovery (0x940e954d) + all robbery counters")
-		realRaces := fs.Bool("real-races", false, "Complete all 9 Hit 'n' Run VC races + ContentPools (0xba7a26ca) + ScriptContentPersistent (0xc5c89169) (Front & Rear Underglow)")
+		realRaces := fs.Bool("real-races", false, "[EXPERIMENTAL — requires game-created VC pool 0x84f50707] Complete Hit 'n' Run VC races (10 ContentIds) + Mud Club (1 ContentId if pool present) + ScriptContentPersistent (0xc5c89169)")
 		realCollectibles := fs.Bool("real-collectibles", false, "Mark proven collectibles in 0xe4fcc5fa (12 magazines, 480 cards, 34 luxury watches) + counters")
 		realAll := fs.Bool("real-all", false, "Apply all four real completion modules (--real-stunts, --real-robberies, --real-races, --real-collectibles)")
 		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
