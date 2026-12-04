@@ -22,7 +22,9 @@ Upstream Community Acknowledgements:
 - NeonTideVI / neon-tide (https://github.com/NeonTideVI/neon-tide) — GPL-3.0-or-later
   Stock vehicle build specs, aircraft classifications, police-look builds, and Keep-it stolen car workflow.
 - Starocean101 / Grand-theft-auto-6-game-save-editor- (https://github.com/Starocean101/Grand-theft-auto-6-game-save-editor-) — GPL-3.0
-  Hash name/label dictionaries, vehicle catalog, and coordinate bounds research.
+  Hash name/label dictionaries, vehicle catalog, coordinate bounds research, and embedded 105 real game-written car templates (`car_templates.json`) & police department markings.
+- I-Forgot-To-Save / Vice-Editor (https://github.com/I-Forgot-To-Save/Vice-Editor)
+  Jason's house repairs (`0xbb410330` + 5 companion script blocks) and Rainy Day Fund (`0x809f0363`) research.
 - six.mics.dev (https://six.mics.dev/)
   GTA VI Explorer sitemap and mission/world reference data.
 

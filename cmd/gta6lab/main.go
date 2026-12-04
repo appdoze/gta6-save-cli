@@ -23,7 +23,7 @@ import (
 	"gta6-save-cli/internal/jsav"
 )
 
-const version = "1.6.1"
+const version = "1.7.0"
 
 func usage(w io.Writer) {
 	fmt.Fprintf(w, `gta6lab v%s — Zero-dependency GTA VI CLI Save Editor (PS5 / Xbox / Victory / Whiplash JSAV & ASAV)
@@ -56,12 +56,12 @@ Commands:
     gta6lab wardrobe    --file <save|zip> [--zip-entry <entry>] [--reset-vest] [--strip-outfit-hiders] [--unlock-state15] [--apply]
 
   Phase 4 — Garage, Vehicles & Donor Transplant:
-    gta6lab garage      --file <save|zip> [--zip-entry <entry>] [--list | --list-stolen | --keep-stolen all|idx|0x...|name (experimental) | --add-big rhino|brigade|marshall|all | --add-car <name|hash> [--allow-aircraft] [--allow-experimental] | --import-car <car.json> | --set-plate-idx N --plate "AAA  BBB" | --remove N,M | --remove-aircraft | --unlock-tracker-removal | --strip-trackers (experimental) | --export-idx N --out car.json] [--apply]
+    gta6lab garage      --file <save|zip> [--zip-entry <entry>] [--list | --list-stolen | --keep-stolen all|idx|0x...|name (experimental) | --add-big rhino|brigade|marshall|all | --add-car <name|hash> [--police [--police-marking <dept>]] [--allow-aircraft] [--allow-experimental] | --import-car <car.json> | --set-plate-idx N --plate "AAA  BBB" | --remove N,M | --remove-aircraft | --unlock-tracker-removal | --strip-trackers (experimental) | --export-idx N --out car.json] [--apply]
     gta6lab transplant  --from <donor> [--from-zip-entry <e>] --to <target> [--to-zip-entry <e>] --subsystems fog,challenges,tools,looks,clock,relationship [--apply]
 
   Phase 5 — Presets (100%% & Modded), Real 100%% Completion, Recipes & Layer-2 ASAV:
     gta6lab preset      --file <save|zip> [--zip-entry <entry>] --name <100pct|modded-mega|clean-doctor> [--keep-aircraft] [--force-frozen] [--apply]
-    gta6lab complete    --file <save|zip> [--zip-entry <entry>] [--real-stunts] [--real-robberies] [--real-races] [--real-collectibles] [--real-drones] [--real-hoops] [--real-all] [--overall 0..100] [--story 0..100] [--apply]
+    gta6lab complete    --file <save|zip> [--zip-entry <entry>] [--real-stunts] [--real-robberies] [--real-races] [--real-collectibles] [--real-drones] [--real-hoops] [--real-all] [--real-extras] [--unlock-activities] [--complete-discovery] [--house-repairs] [--overall 0..100] [--story 0..100] [--apply]
     gta6lab recipe      --file <save|zip> [--zip-entry <entry>] --recipe <preset.json> [--apply]
     gta6lab asav-inspect --file <asav|zip> [--zip-entry <entry>]
     gta6lab asav-decrypt --file <asav|zip> [--zip-entry <entry>] --key-file <keys.json> --out <SARC.jsav> [--force]
@@ -941,7 +941,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		list := fs.Bool("list", false, "List all garage vehicles with plates & risk flags")
 		listStolen := fs.Bool("list-stolen", false, "List unlisted stolen street vehicles found in block 0x7e56d644 with Keep-it eligibility")
 		keepStolen := fs.String("keep-stolen", "", "[EXPERIMENTAL — Neon Tide v0.6.14 trial] Convert stolen street car(s) into owned garage cars (all, index, 0x record ID, or name; strips trackers, keeps fuel/damage/plate, converts stolen police cars to normal spec keeping police parts)")
-		addCar := fs.String("add-car", "", "Add a stock vehicle from the synced 194-build catalog or built-in big vehicles by name, model, or 0x hash")
+		addCar := fs.String("add-car", "", "Add a vehicle by name, model, or 0x hash (105 offline Starocean101 game templates, PS5-tested normal-spec Police Tempesta/'19 Buffalo, built-in big vehicles, or synced catalog)")
+		policeLook := fs.Bool("police", false, "Use PS5-tested normal-spec police look (Tempesta or '19 Buffalo; takes fuel & mod-shop tuning)")
+		policeMarking := fs.String("police-marking", "", "Department livery for Police '19 Buffalo (0..8 or name, e.g. 'Leonida Highway Patrol', 'Vice City', 'Capri', 'Vice-Dale', 'Waning Sands', 'Belville')")
 		addBig := fs.String("add-big", "", "Add PS5-tested big vehicle(s) callable from ScooterBrothers app: rhino, brigade, marshall, or all")
 		importCar := fs.String("import-car", "", "Import a VehicleDonor JSON file (exported via --export-idx)")
 		allowAir := fs.Bool("allow-aircraft", false, "Allow adding/importing aircraft models (unsafe on PS5)")
@@ -1039,8 +1041,22 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		if *addCar != "" {
 			var spec gta6.StockVehicleInput
-			if bigSpec, ok := gta6.LookupBigVehicle(*addCar); ok {
+			wantPolice := *policeLook || *policeMarking != "" || strings.HasPrefix(strings.ToLower(strings.TrimSpace(*addCar)), "police ")
+			if wantPolice {
+				pSpec, okP, pErr := gta6.LookupNormalSpecPoliceBuild(*addCar, *policeMarking)
+				if pErr != nil {
+					fmt.Fprintln(stderr, "error:", pErr)
+					return 1
+				}
+				if !okP {
+					fmt.Fprintf(stderr, "error: no normal-spec police build for %q (PS5-tested normal-spec police looks are available for Tempesta and '19 Buffalo)\n", *addCar)
+					return 1
+				}
+				spec = pSpec
+			} else if bigSpec, ok := gta6.LookupBigVehicle(*addCar); ok {
 				spec = bigSpec
+			} else if tplSpec, ok := gta6.LookupEmbeddedCarTemplate(*addCar); ok {
+				spec = tplSpec
 			} else {
 				spec, err = resolveCatalogVehicleBuild("", *addCar)
 				if err != nil {
@@ -1243,8 +1259,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		realRaces := fs.Bool("real-races", false, "[EXPERIMENTAL — requires game-created VC pool 0x84f50707] Complete Hit 'n' Run VC races (10 VC ContentIds) + ScriptContentPersistent (0xc5c89169)")
 		realCollectibles := fs.Bool("real-collectibles", false, "Mark proven collectibles in 0xe4fcc5fa (12 magazines, 480 cards, 34 luxury watches) + counters")
 		realDrones := fs.Bool("real-drones", false, "Complete all 14 Top Fun Drone venues x 3 routes (42 time trials) + 14 venue fee unlocks (Save Garage 1.49.0, PS5-tested)")
-		realHoops := fs.Bool("real-hoops", false, "Score all 100 basketball hoops + 5 county counters + 0xe4fcc5fa (1,5) + shot-stat floor + Eris challenge (Save Garage 1.49.0, PS5-tested)")
+		realHoops := fs.Bool("real-hoops", false, "Score all 100 basketball hoops + 5 county counters + 0xe4fcc5fa (1,5) + shot-stat floor + Eris challenge + county map discovery (Save Garage 1.49.0, PS5-tested)")
 		realAll := fs.Bool("real-all", false, "Apply all six real completion modules (skips --real-races with a note if VC pool 0x84f50707 is not yet created)")
+		realExtras := fs.Bool("real-extras", false, "[EXPERIMENTAL — Save Garage 1.49.0] Mark 112 Ahol street art (+ streetartahol map discovery), 99 gold doubloons, and 303 meteorites in 0xe4fcc5fa")
+		unlockActivities := fs.Bool("unlock-activities", false, "Unlock all 32 verified activity menus (4 arcade + 5 racing series + 9 race challenges + 14 drone fees) in 0x6df5d2cf / 0x7f587594")
+		completeDiscovery := fs.Bool("complete-discovery", false, "Complete eligible Hoop & Ahol map discovery categories in Discovery 0x940e954d (Save Garage 1.49.0 move mode)")
+		houseRepairs := fs.Bool("house-repairs", false, "[EXPERIMENTAL — Vice Editor v0.68] Complete Jason's 5 house repair tasks (0xbb410330) + 5 companion script blocks")
 		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
 		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
 			return code
@@ -1270,8 +1290,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 			Collectibles:      *realCollectibles || *realAll,
 			Drones:            *realDrones || *realAll,
 			Hoops:             *realHoops || *realAll,
+			Extras:            *realExtras,
 		}
-		if realOpts.Stunts || realOpts.Robberies || realOpts.Races || realOpts.Collectibles || realOpts.Drones || realOpts.Hoops {
+		if realOpts.Stunts || realOpts.Robberies || realOpts.Races || realOpts.Collectibles || realOpts.Drones || realOpts.Hoops || realOpts.Extras {
 			var rActs []string
 			cur, rActs, err = gta6.EditRealCompletion(cur, realOpts)
 			if err != nil {
@@ -1279,6 +1300,33 @@ func run(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			actions = append(actions, rActs...)
+		}
+		if *unlockActivities {
+			var uActs []string
+			cur, uActs, err = gta6.UnlockAllActivityMenus(cur)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			actions = append(actions, uActs...)
+		}
+		if *completeDiscovery {
+			var dActs []string
+			cur, dActs, err = gta6.CompleteCollectibleDiscovery(cur)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			actions = append(actions, dActs...)
+		}
+		if *houseRepairs {
+			var hActs []string
+			cur, hActs, err = gta6.CompleteHouseRepairs(cur)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			actions = append(actions, hActs...)
 		}
 		if passed["overall"] || passed["story"] {
 			req := gta6.CompletionEdit{}
@@ -1296,8 +1344,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 			actions = append(actions, cActs...)
 		}
-		if len(actions) == 0 && !realOpts.Stunts && !realOpts.Robberies && !realOpts.Races && !realOpts.Collectibles && !realOpts.Drones && !realOpts.Hoops {
-			fmt.Fprintln(stderr, "error: pass at least one of --real-stunts, --real-robberies, --real-races, --real-collectibles, --real-drones, --real-hoops, --real-all, --overall, or --story")
+		if len(actions) == 0 && !realOpts.Stunts && !realOpts.Robberies && !realOpts.Races && !realOpts.Collectibles && !realOpts.Drones && !realOpts.Hoops && !realOpts.Extras && !*unlockActivities && !*completeDiscovery && !*houseRepairs {
+			fmt.Fprintln(stderr, "error: pass at least one of --real-stunts, --real-robberies, --real-races, --real-collectibles, --real-drones, --real-hoops, --real-all, --real-extras, --unlock-activities, --complete-discovery, --house-repairs, --overall, or --story")
 			return 1
 		}
 		return finishMutation(t, raw, cur, actions, *apply, stdout, stderr)

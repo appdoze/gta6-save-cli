@@ -25,7 +25,8 @@ type RealCompletionOptions struct {
 	SkipMissingVCPool bool // When true (used by --real-all without explicit --real-races), skip races with a note if VC pool 0x84f50707 is absent
 	Collectibles      bool // Proven collectibles in 0xe4fcc5fa: 12 magazines, 480 collectible cards, 34 luxury watches + counters
 	Drones            bool // All 14 Top Fun Drone venues x 3 routes = 42 routes + 14 venue fee unlock bits (Save Garage 1.49.0, PS5-tested)
-	Hoops             bool // All 100 basketball hoops + 5 county counters + 0xe4fcc5fa (1,5) + shot-stat floor + Eris challenge (Save Garage 1.49.0, PS5-tested)
+	Hoops             bool // All 100 basketball hoops + 5 county counters + 0xe4fcc5fa (1,5) + shot-stat floor + Eris challenge + county map discovery (Save Garage 1.49.0, PS5-tested)
+	Extras            bool // [EXPERIMENTAL] 112 Ahol street art (+ streetartahol map discovery), 99 gold doubloons, 303 meteorites (Save Garage 1.49.0 collectibles2.py)
 }
 
 var statGroupTypes = map[string]string{
@@ -1473,7 +1474,7 @@ func applyRealHoops(c *jsav.Container, st *statsEditor, colBytesOverride []byte)
 // the overall 100% completion float in exact game float32 screen order so the game persists
 // the progress on next save.
 func EditRealCompletion(raw []byte, opts RealCompletionOptions) ([]byte, []string, error) {
-	if !opts.Stunts && !opts.Robberies && !opts.Races && !opts.Collectibles && !opts.Drones && !opts.Hoops {
+	if !opts.Stunts && !opts.Robberies && !opts.Races && !opts.Collectibles && !opts.Drones && !opts.Hoops && !opts.Extras {
 		return nil, nil, fmt.Errorf("no real completion option selected")
 	}
 	c, err := jsav.Parse(raw)
@@ -1541,6 +1542,24 @@ func EditRealCompletion(raw []byte, opts RealCompletionOptions) ([]byte, []strin
 		}
 		if changed {
 			replacements[BlockCollectibles] = b
+		}
+		actions = append(actions, acts...)
+		// Complete confirmed Hoop county map categories in Discovery 0x940e954d (Save Garage 1.49.0 hoops.py:_complete_map)
+		if dOut, dChg, dActs, dErr := completeDiscoveryCategoriesInBlock(c, replacements[BlockDiscovery], allHoopDiscoveryCats); dErr == nil && dChg {
+			replacements[BlockDiscovery] = dOut
+			actions = append(actions, dActs...)
+		}
+	}
+	if opts.Extras {
+		cOut, cChg, dOut, dChg, acts, err := applyRealExtras(c, st, replacements[BlockCollectibles], replacements[BlockDiscovery])
+		if err != nil {
+			return nil, nil, err
+		}
+		if cChg {
+			replacements[BlockCollectibles] = cOut
+		}
+		if dChg {
+			replacements[BlockDiscovery] = dOut
 		}
 		actions = append(actions, acts...)
 	}

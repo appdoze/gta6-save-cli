@@ -13,14 +13,16 @@ import (
 
 // StockVehicleInput carries catalog build metadata for adding a stock vehicle to the garage.
 type StockVehicleInput struct {
-	ModelHash uint32
-	ItemHash  uint32 // inventory item hash ($0xbe8e255c); defaults to ModelHash if zero
-	Name      string
-	SpecHash  uint32
-	Parts     []uint32 // stock customisation part hashes for block 0x7e56d644 record (required; G2)
-	Plate     string   // optional 8-byte plate (defaults to "GTA  LAB")
-	Aircraft  bool
-	PS5Sure   bool
+	ModelHash     uint32
+	ItemHash      uint32 // inventory item hash ($0xbe8e255c); defaults to ModelHash if zero
+	Name          string
+	SpecHash      uint32
+	Parts         []uint32 // stock customisation part hashes for block 0x7e56d644 record (required unless RawRecordBlob is set; G2)
+	RawRecordBlob []byte   // optional real game-written binary record (Starocean101 car_templates.json)
+	RecordKind    int64    // optional $0x68c27e33 kind (defaults to 1)
+	Plate         string   // optional 8-byte plate (defaults to "GTA  LAB")
+	Aircraft      bool
+	PS5Sure       bool
 }
 
 // buildStockVehicleBlob builds a game-authentic binary vehicle customisation record for block 0x7e56d644
@@ -316,8 +318,8 @@ func AddStockVehicle(raw []byte, spec StockVehicleInput, allowAircraft, allowUnc
 	}
 	newUID := nextFreeInventoryUID(inv)
 
-	// G2: Refuse adding a stock car unless we have real build data (spec + model + parts) to write a full 0x7e56d644 record!
-	if spec.SpecHash == 0 || spec.ModelHash == 0 || len(spec.Parts) == 0 {
+	// G2: Refuse adding a stock car unless we have real build data (RawRecordBlob or spec + model + parts) to write a full 0x7e56d644 record!
+	if len(spec.RawRecordBlob) == 0 && (spec.SpecHash == 0 || spec.ModelHash == 0 || len(spec.Parts) == 0) {
 		return nil, "", fmt.Errorf("cannot add %q: missing stock spec/parts data required to build a 0x7e56d644 vehicle record (cars with record ID 0 spawn without wheels on PS5)", spec.Name)
 	}
 	pBody, okP, pErr := c.DecodeBlock(BlockVehPayloads)
@@ -361,9 +363,21 @@ func AddStockVehicle(raw []byte, spec StockVehicleInput, allowAircraft, allowUnc
 			plate8 = formatted
 		}
 	}
-	blob, crc, err := buildStockVehicleBlob(spec.SpecHash, spec.ModelHash, freshPID, spec.Parts, plate8)
+	var (
+		blob []byte
+		crc  uint32
+	)
+	if len(spec.RawRecordBlob) > 0 {
+		blob, crc, err = finalizeRawTemplateBlob(spec.RawRecordBlob, freshPID)
+	} else {
+		blob, crc, err = buildStockVehicleBlob(spec.SpecHash, spec.ModelHash, freshPID, spec.Parts, plate8)
+	}
 	if err != nil {
 		return nil, "", err
+	}
+	recKind := spec.RecordKind
+	if recKind == 0 {
+		recKind = 1
 	}
 	blobInts := make([]int64, len(blob))
 	for i, b := range blob {
@@ -371,7 +385,7 @@ func AddStockVehicle(raw []byte, spec StockVehicleInput, allowAircraft, allowUnc
 	}
 	newRecord := map[string]any{
 		"$0x1b60404d": int64(freshPID),
-		"$0x68c27e33": 1,
+		"$0x68c27e33": recKind,
 		"$0x5405a4f4": int64(crc),
 		"$0x08ccb621": map[string]any{
 			"$content": "char_array",

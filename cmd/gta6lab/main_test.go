@@ -143,11 +143,11 @@ func TestG13_BadValuesAndNoOpNeverReportAppliedOrBackup(t *testing.T) {
 	}
 }
 
-// TestG22_VersionAndHelpUpToDate verifies Bug G22 and v1.6.1 flags.
+// TestG22_VersionAndHelpUpToDate verifies Bug G22 and v1.7.0 flags.
 func TestG22_VersionAndHelpUpToDate(t *testing.T) {
 	code, out, errStr := runCLI("--version")
-	if code != 0 || !strings.Contains(out, "1.6.1") {
-		t.Fatalf("G22 regression: expected version 1.6.1, got code=%d out=%q err=%q", code, out, errStr)
+	if code != 0 || !strings.Contains(out, "1.7.0") {
+		t.Fatalf("G22 regression: expected version 1.7.0, got code=%d out=%q err=%q", code, out, errStr)
 	}
 	code, help, errStr := runCLI("--help")
 	if code != 0 {
@@ -158,8 +158,9 @@ func TestG22_VersionAndHelpUpToDate(t *testing.T) {
 		"--criminal-profile", "--lucia-profile", "--jason-profile",
 		"--allow-before-ending", "--reset-vest", "--strip-outfit-hiders", "--unlock-state15",
 		"--make-spendable", "--unlock-tracker-removal", "--strip-trackers",
-		"--add-big", "--list-stolen", "--keep-stolen",
+		"--add-big", "--list-stolen", "--keep-stolen", "--police", "--police-marking",
 		"--real-stunts", "--real-robberies", "--real-races", "--real-collectibles", "--real-drones", "--real-hoops", "--real-all",
+		"--real-extras", "--unlock-activities", "--complete-discovery", "--house-repairs",
 		"--leave-region", "dupes", "--out-manual", "asav-convert",
 	} {
 		if !strings.Contains(help, fl) {
