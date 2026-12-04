@@ -535,3 +535,216 @@ func TestAuditEdgeCasesMoneyTyposAndParentLinks(t *testing.T) {
 		t.Fatalf("Repair(uids) broke Jason parent register link: uid0=%d reg0=%d", jasonUID0, jasonReg0)
 	}
 }
+
+func TestBlueprintV15Upgrades(t *testing.T) {
+	// Verify 62 cheats (including Super Jump 0x5469bc9c) and 889 fog total
+	if len(KnownCheatUnlockIDs) != 62 {
+		t.Fatalf("expected 62 KnownCheatUnlockIDs (incl. Super Jump), got %d", len(KnownCheatUnlockIDs))
+	}
+	if KnownFogTotal != 889 {
+		t.Fatalf("expected KnownFogTotal == 889, got %d", KnownFogTotal)
+	}
+
+	// Build a rich synthetic JSAV containing:
+	// - SimpleVariables with moneyCheated=1 ($0xa3808255)
+	// - ActivePed + ScriptInitialSpawn with coords
+	// - Player with locked=true and disabled ($0xa166f47a)=true
+	// - Phone block 0x96f1a1c3 with $0x13964c2c=3
+	// - Unlock list 0x7f587594 containing Super Jump (0x5469bc9c), StoryCheatMarker (0xca39875f), and an owned garment/variant at state 0 (0x11223344)
+	// - Inventory with house stash (0xf03af3b9), rainy day fund (0x809f0363), vest armor row (0x9fd13851), and owned item 0x11223344
+	// - Looks block with worn vest armour + an outfit-hiding piece (0xd63d6549)
+	// - Vehicle payload with advanced_tracker (0xbcd8a25f) + ScriptVehicleTracking (0x39f9d084)
+	blob := make([]byte, 0, 80)
+	// Build valid vehicle payload blob: header(38) + partsCount(4) + 2 parts(8) + Tag 7(20) + terminator(12) = 82 bytes
+	blob = make([]byte, 82)
+	binary.LittleEndian.PutUint32(blob[0:4], 82)
+	binary.LittleEndian.PutUint32(blob[4:8], 0)
+	binary.LittleEndian.PutUint32(blob[8:12], 10)
+	binary.LittleEndian.PutUint32(blob[12:16], 1)
+	binary.LittleEndian.PutUint32(blob[26:30], 1)
+	binary.LittleEndian.PutUint32(blob[30:34], 12) // 4 + 2*4
+	binary.LittleEndian.PutUint32(blob[38:42], 2)  // 2 parts
+	binary.LittleEndian.PutUint32(blob[42:46], 0x12345678)
+	binary.LittleEndian.PutUint32(blob[46:50], ItemAdvancedTracker)
+	// Tag 7 (plate) at offset 50
+	binary.LittleEndian.PutUint32(blob[50:54], 7)
+	binary.LittleEndian.PutUint32(blob[54:58], 8)
+	copy(blob[62:70], "TEST1234")
+	// Terminator at offset 70
+	binary.LittleEndian.PutUint32(blob[70:74], 0xffffffff)
+	initCRC := crc32.ChecksumIEEE(blob)
+	blobInts := make([]int64, len(blob))
+	for i, b := range blob {
+		blobInts[i] = int64(b)
+	}
+
+	type blkSpec struct {
+		h uint32
+		b string
+	}
+	codeBlks := []blkSpec{
+		{BlockWorldClock, `{"$0x7a47cb05":{"$0x765fb4e3":{"$0x9ebbbabf":2026,"$0xbb64a995":11,"$0xdbcb068b":4,"$0xc8893d05":12,"$0xfb8c5018":0,"$0xae65d6cb":0,"$0xa3808255":1}}}`},
+		{BlockActivePed, `{"$0x7a47cb05":{"$0xe528fe31":{"$0x4e97df33":3495461279,"$0x0834e1d0":100.0,"$0x4802abf7":100.0,"$0x0c928991":{"$x":1.0,"$y":2.0,"$z":3.0}}}}`},
+		{BlockPlayer, `{"$0x7a47cb05":{"$0x22a87829":{"$0xab1347a3":50,"$0x650b110b":2,"$0x5a51aa09":true,"$0xa166f47a":true}}}`},
+		{BlockPhone, `{"$0x7a47cb05":{"$0x96f1a1c3":{"$0x87435872":{"$0x13964c2c":3},"$0x1786051b":{"$0x13964c2c":1}}}}`},
+		{BlockToolsUnlock, fmt.Sprintf(`{"$0x7a47cb05":{"$0x7f587594":{"$0xc17a88eb":{"$content":"int_array","$data":[%d,%d,%d]},"$0xd681b464":{"$content":"int_array","$data":[0,0,0]}}}}`, CheatSuperJumpID, StoryCheatMarker, uint32(0x11223344))},
+		{BlockChallenges, `{"$0x7a47cb05":{"$0x3000010d":{"$0x0d01aa6b":[{"$0xe3232852":{"$data":"0xd6d53427"},"$0x272d68ad":[{"$0x5b6d61b8":false}]}]}}}`},
+		{BlockLooks, `{"$0x7a47cb05":{"$0x9653b39d":{"$0x32fe6867":[{"$0x11111111":[{"$0x65121749":{"$data":"0xd63d6549"}},{"$0x65121749":{"$data":"0xabcdef01"}}]}],"$0x5e8a4ee1":[{"$0x45b925e3":150.0,"$0x9f8e2fa0":150.0}]}}}`},
+		{BlockVehPayloads, fmt.Sprintf(`{"$0x7a47cb05":{"$0x7e56d644":{"$0x74b31be3":[{"$0x1b60404d":9001,"$0x5405a4f4":%d,"$0x08ccb621":{"$content":"byte_array","$data":%s}}]}}}`, initCRC, formatInt64ArrayJSON(blobInts))},
+		{BlockVehTracking, `{"$0x7a47cb05":{"$0x39f9d084":{"$0x0e889caa":{"$content":"int64_array","$data":[77777]},"$0x7babc747":{"$content":"int64_array","$data":[77777]}}}}`},
+		{BlockInventory, fmt.Sprintf(`{"$0x7a47cb05":{"$0xd3f59a5e":{"$0x789bdd41":[{"$0xd558e4da":{"$content":"int64_array","$data":[100,200,300]},"$0xabb1e011":{"$content":"int64_array","$data":[1,17,33,49,65,81,2]},"$0xfc8f2620":{"$0xb4bfeab1":{"$content":"int64_array","$data":[100,200,300,400,500,600]},"$0xc5730137":{"$content":"int_array","$data":[0,0,1,2,0,0]},"$0xbe8e255c":{"$content":"int_array","$data":[%d,%d,%d,%d,%d,%d]},"$0x12ae4287":{"$content":"int_array","$data":[0,0,0,0,%d,0]},"$0xe3fead7a":{"$content":"int64_array","$data":[1,1,1000,500,1,1]}},"$0x6ebbccb1":{"$0xb4bfeab1":{"$content":"int64_array","$data":[77777]},"$0xc5730137":{"$content":"int_array","$data":[0]},"$0xbe8e255c":{"$content":"int_array","$data":[%d]},"$0x12ae4287":{"$content":"int_array","$data":[0]},"$0xe3fead7a":{"$content":"int64_array","$data":[1]},"$0xd65b1f97":{"$content":"int_array","$data":[9001]}}}]}}}`,
+			ItemHouseStash, ItemRainyDayFund, ItemMoneyCat, ItemMoneyCat, uint32(0x11223344), uint32(0x11223344), SlotWardrobeArmorTorso, uint32(0x30261540))},
+	}
+	scriptBlks := []blkSpec{
+		{BlockInitialSpawn, `{"$0x24d043f2":{"$0xec2a7ce9":{"$0x45a134ec":{"$0xdee94c27":{"$0x2118c848":{"$x":1.0,"$y":2.0,"$z":3.0},"$0x72f469e2":3495461279}}}}}`},
+	}
+
+	// Build valid JSAV v3 bytes
+	total := len(codeBlks) + len(scriptBlks)
+	jsonStart := (16 + total*20 + 15) &^ 15
+	var body bytes.Buffer
+	body.WriteString("{\"CodeSaveBlocks\":[\r\n")
+	type span struct{ h, off, ln uint32 }
+	spans := make([]span, 0, total)
+	for i, b := range codeBlks {
+		if i > 0 {
+			body.WriteString(",\r\n")
+		}
+		off := uint32(jsonStart + body.Len())
+		body.WriteString(b.b)
+		spans = append(spans, span{b.h, off, uint32(len(b.b))})
+	}
+	body.WriteString("\r\n],\r\n\"ScriptSaveBlocks\":[\r\n")
+	for i, b := range scriptBlks {
+		if i > 0 {
+			body.WriteString(",\r\n")
+		}
+		off := uint32(jsonStart + body.Len())
+		body.WriteString(b.b)
+		spans = append(spans, span{b.h, off, uint32(len(b.b))})
+	}
+	body.WriteString("\r\n]\r\n}")
+	outLen := ((jsonStart + body.Len() + 1) + 15) &^ 15
+	raw := make([]byte, outLen)
+	copy(raw[0:4], "JSAV")
+	binary.LittleEndian.PutUint32(raw[4:8], 3)
+	binary.LittleEndian.PutUint32(raw[8:12], uint32(len(codeBlks)))
+	binary.LittleEndian.PutUint32(raw[12:16], uint32(len(scriptBlks)))
+	for i, s := range spans {
+		base := 16 + i*20
+		binary.LittleEndian.PutUint32(raw[base:base+4], s.h)
+		binary.LittleEndian.PutUint32(raw[base+4:base+8], 1)
+		binary.LittleEndian.PutUint32(raw[base+12:base+16], s.off)
+		binary.LittleEndian.PutUint32(raw[base+16:base+20], s.ln)
+	}
+	copy(raw[jsonStart:], body.Bytes())
+
+	// 1. Cheats (Super Jump 0x5469bc9c) + cheats-before-ending marker (0xca39875f)
+	cur, _, err := UnlockChallengeSet(raw, []string{"cheats"})
+	if err != nil {
+		t.Fatalf("UnlockChallengeSet(cheats): %v", err)
+	}
+	cur, _, err = EnableCheatsBeforeEnding(cur)
+	if err != nil {
+		t.Fatalf("EnableCheatsBeforeEnding: %v", err)
+	}
+	// 2. Unlock owned garments/variants state 0 -> 15
+	cur, _, err = UnlockOwnedItemsState15(cur)
+	if err != nil {
+		t.Fatalf("UnlockOwnedItemsState15: %v", err)
+	}
+	cCheck, _ := jsav.Parse(cur)
+	uBody, _, _ := cCheck.DecodeBlock(BlockToolsUnlock)
+	uStates := extractInt64Data(uBody["$0xd681b464"])
+	if len(uStates) != 3 || (uStates[0]&2) == 0 || (uStates[1]&2) == 0 || uStates[2] != 15 {
+		t.Fatalf("expected [SuperJump=2, StoryMarker=2, OwnedItem=15], got %v", uStates)
+	}
+
+	// 3. Money: clear cheat flag + house stash + rainy day fund
+	stashV, rainyV := int64(15000), int64(250000)
+	cur, _, err = EditMoney(cur, MoneyEdit{ClearCheatFlag: true, HouseStash: &stashV, RainyDayFund: &rainyV})
+	if err != nil {
+		t.Fatalf("EditMoney v1.5: %v", err)
+	}
+	cCheck, _ = jsav.Parse(cur)
+	svBody, _, _ := cCheck.DecodeBlock(BlockWorldClock)
+	if fl, _ := asInt64(svBody["$0xa3808255"]); fl != 0 {
+		t.Fatalf("expected moneyCheated cleared to 0, got %d", fl)
+	}
+
+	// 4. Player: unlock relationship (clears $0xa166f47a) + unlock phone apps ($0x13964c2c |= 8111)
+	fFalse := false
+	cur, _, err = EditPlayer(cur, PlayerEdit{RelLocked: &fFalse, UnlockPhoneApps: true})
+	if err != nil {
+		t.Fatalf("EditPlayer v1.5: %v", err)
+	}
+	cCheck, _ = jsav.Parse(cur)
+	pBody, _, _ := cCheck.DecodeBlock(BlockPlayer)
+	if dis, _ := pBody["$0xa166f47a"].(bool); dis {
+		t.Fatal("expected $0xa166f47a cleared to false when unlocking relationship")
+	}
+	phBody, _, _ := cCheck.DecodeBlock(BlockPhone)
+	jBits, _ := asInt64(phBody["$0x87435872"].(map[string]any)["$0x13964c2c"])
+	if (jBits & PhoneAppsUnlockMask) != PhoneAppsUnlockMask {
+		t.Fatalf("expected phone apps unlocked (mask %d), got %d", PhoneAppsUnlockMask, jBits)
+	}
+
+	// 5. World: dual-copy teleport syncs both ActivePed and ScriptInitialSpawn
+	cur, _, err = EditWorld(cur, WorldEdit{Teleport: "100.5,-200.25,12.75"})
+	if err != nil {
+		t.Fatalf("EditWorld teleport: %v", err)
+	}
+	cCheck, _ = jsav.Parse(cur)
+	spBody, _, _ := cCheck.DecodeBlock(BlockInitialSpawn)
+	spPos := spBody["$0x45a134ec"].(map[string]any)["$0xdee94c27"].(map[string]any)["$0x2118c848"].(map[string]any)
+	if sx, _ := asFloat64(spPos["$x"]); sx != 100.5 {
+		t.Fatalf("expected ScriptInitialSpawn synced to x=100.5, got %v", sx)
+	}
+
+	// 6. Wardrobe: strip outfit hiders + reset body armor vest
+	cur, _, err = StripOutfitHiders(cur)
+	if err != nil {
+		t.Fatalf("StripOutfitHiders: %v", err)
+	}
+	cur, _, err = ResetBodyArmourVest(cur)
+	if err != nil {
+		t.Fatalf("ResetBodyArmourVest: %v", err)
+	}
+	wRep, err := InspectWardrobe(cur, "after")
+	if err != nil || len(wRep.OutfitHiders) != 0 || wRep.ActiveArmour != 0 || wRep.ActiveMaxArmour != 0 {
+		t.Fatalf("expected outfit hiders & vest cleared, got %+v (err=%v)", wRep, err)
+	}
+
+	// 7. Garage: strip advanced_tracker (0xbcd8a25f) with CRC32 refresh, then remove vehicle & verify ScriptVehicleTracking cleanup
+	cur, _, err = StripVehicleTrackers(cur)
+	if err != nil {
+		t.Fatalf("StripVehicleTrackers: %v", err)
+	}
+	cCheck, _ = jsav.Parse(cur)
+	vpBody, _, _ := cCheck.DecodeBlock(BlockVehPayloads)
+	ve0 := vpBody["$0x74b31be3"].([]any)[0].(map[string]any)
+	newBlobInts := extractInt64Data(ve0["$0x08ccb621"])
+	if len(newBlobInts) != 78 {
+		t.Fatalf("expected tracker-stripped vehicle blob length 78 (82-4), got %d", len(newBlobInts))
+	}
+	newBlob := make([]byte, len(newBlobInts))
+	for i, b := range newBlobInts {
+		newBlob[i] = byte(b)
+	}
+	gotCRC, _ := asUint32(ve0["$0x5405a4f4"])
+	if gotCRC != crc32.ChecksumIEEE(newBlob) {
+		t.Fatalf("CRC32 mismatch after StripVehicleTrackers: got 0x%08x, want 0x%08x", gotCRC, crc32.ChecksumIEEE(newBlob))
+	}
+
+	cur, _, err = RemoveVehicles(cur, []int{0})
+	if err != nil {
+		t.Fatalf("RemoveVehicles: %v", err)
+	}
+	cCheck, _ = jsav.Parse(cur)
+	trBody, _, _ := cCheck.DecodeBlock(BlockVehTracking)
+	pers := extractInt64Data(trBody["$0x0e889caa"])
+	lastD := extractInt64Data(trBody["$0x7babc747"])
+	if pers[0] != 0 || lastD[0] != -1 {
+		t.Fatalf("expected ScriptVehicleTracking cleaned (0, -1), got (%d, %d)", pers[0], lastD[0])
+	}
+}

@@ -16,6 +16,7 @@ type PlayerEdit struct {
 	Relationship    *int64   // 0..100
 	RelLevel        *int64   // 0..4
 	RelLocked       *bool
+	UnlockPhoneApps bool // ORs phone apps bitfield ($0x13964c2c in 0x96f1a1c3) with 8111 (unlocks Scooter Bros early)
 }
 
 // EditPlayer surgically edits character, health, vest armour, and relationship fields.
@@ -125,9 +126,76 @@ func EditPlayer(raw []byte, req PlayerEdit) ([]byte, []string, error) {
 			if err != nil {
 				return nil, nil, err
 			}
+			// Save Garage v1.43.7+ PS5-confirmed relationship override: when unlocking, also clear disabled ($0xa166f47a)
+			if !*req.RelLocked {
+				if pBody, okP, _ := c.DecodeBlock(BlockPlayer); okP && pBody != nil {
+					if _, hasDis := pBody["$0xa166f47a"]; hasDis {
+						dp := jsav.ExpandBlockPath(ent, cur, "$0xa166f47a")
+						if nextC, _, _, dErr := jsav.EditJSONPath(cur, dp, "false", false); dErr == nil {
+							cur = nextC
+						}
+					}
+				}
+			}
 			actions = append(actions, fmt.Sprintf("relationship locked -> %t", *req.RelLocked))
 		}
 		replacements[BlockPlayer] = cur
+	}
+
+	// 2b. Phone apps bitfield unlock (block 0x96f1a1c3 -> $0x13964c2c |= 8111, unlocks Scooter Bros in Ch. 1)
+	if req.UnlockPhoneApps {
+		if pBytes, hasPhone := c.BlockBytes(BlockPhone); hasPhone {
+			root, pErr := decodeRawJSONMap(pBytes)
+			if pErr == nil {
+				type bitPatch struct {
+					path string
+					val  int64
+				}
+				var patches []bitPatch
+				var walkPhone func(node any, prefix string)
+				walkPhone = func(node any, prefix string) {
+					switch t := node.(type) {
+					case map[string]any:
+						for k, v := range t {
+							next := k
+							if prefix != "" {
+								next = prefix + "." + k
+							}
+							if k == "$0x13964c2c" {
+								if curBits, okB := asInt64(v); okB {
+									newBits := curBits | PhoneAppsUnlockMask
+									if newBits != curBits {
+										patches = append(patches, bitPatch{path: next, val: newBits})
+									}
+								}
+								continue
+							}
+							walkPhone(v, next)
+						}
+					case []any:
+						for i, elem := range t {
+							walkPhone(elem, fmt.Sprintf("%s.%d", prefix, i))
+						}
+					}
+				}
+				walkPhone(root, "")
+				if len(patches) > 0 {
+					curP := pBytes
+					for _, bp := range patches {
+						curP, _, _, err = jsav.EditJSONPath(curP, bp.path, fmt.Sprintf("%d", bp.val), false)
+						if err != nil {
+							return nil, nil, err
+						}
+					}
+					replacements[BlockPhone] = curP
+					actions = append(actions, fmt.Sprintf("unlocked phone apps bitfield ($0x13964c2c |= %d) on %d phone(s)", PhoneAppsUnlockMask, len(patches)))
+				} else {
+					actions = append(actions, "phone apps bitfield ($0x13964c2c) already unlocked")
+				}
+			}
+		} else {
+			return nil, nil, fmt.Errorf("phone block 0x96f1a1c3 missing")
+		}
 	}
 
 	// 3. Vest armour in Looks block (0x9653b39d): update every slot whose max_armour > 0

@@ -470,11 +470,198 @@ func RemoveVehicles(raw []byte, indices []int) ([]byte, []string, error) {
 		}
 	}
 
+	// Also clean references to deleted vehicle UIDs from ScriptVehicleTracking (0x39f9d084) if present
+	if len(deletedUIDs) > 0 {
+		if cleanedTrack, trackChanged, tErr := cleanScriptVehicleTracking(c, deletedUIDs); tErr == nil && trackChanged {
+			replacements[BlockVehTracking] = cleanedTrack
+		}
+	}
+
 	rebuilt, err := c.ReplaceBlocks(replacements)
 	if err != nil {
 		return nil, nil, err
 	}
 	return rebuilt, removedNames, nil
+}
+
+// stripTrackerFromVehicleBlob removes ItemAdvancedTracker (0xbcd8a25f) entries from the parts table
+// of a binary vehicle customisation blob (bytes 38..38+partsSize), updates totalLength (u32@0),
+// partsSize (u32@30), and partsCount (u32@38), and returns the rebuilt blob + removed count.
+func stripTrackerFromVehicleBlob(blob []byte) ([]byte, int) {
+	if len(blob) < 54 {
+		return blob, 0
+	}
+	u32 := func(off int) uint32 {
+		return binary.LittleEndian.Uint32(blob[off : off+4])
+	}
+	if int(u32(0)) != len(blob) || u32(4) != 0 || u32(8) != 10 || u32(12) != 1 || u32(26) != 1 {
+		return blob, 0
+	}
+	partsSize := int(u32(30))
+	partsCount := int(u32(38))
+	if partsSize != 4+partsCount*4 || 38+partsSize > len(blob)-12 {
+		return blob, 0
+	}
+	kept := make([]uint32, 0, partsCount)
+	removed := 0
+	for i := 0; i < partsCount; i++ {
+		h := u32(42 + i*4)
+		if h == ItemAdvancedTracker {
+			removed++
+			continue
+		}
+		kept = append(kept, h)
+	}
+	if removed == 0 {
+		return blob, 0
+	}
+	tail := blob[38+partsSize:]
+	newPartsSize := 4 + len(kept)*4
+	newLen := 38 + newPartsSize + len(tail)
+	out := make([]byte, 0, newLen)
+	out = append(out, blob[:38]...)
+	binary.LittleEndian.PutUint32(out[0:4], uint32(newLen))
+	binary.LittleEndian.PutUint32(out[30:34], uint32(newPartsSize))
+	var cntBuf [4]byte
+	binary.LittleEndian.PutUint32(cntBuf[:], uint32(len(kept)))
+	out = append(out, cntBuf[:]...)
+	for _, h := range kept {
+		var hb [4]byte
+		binary.LittleEndian.PutUint32(hb[:], h)
+		out = append(out, hb[:]...)
+	}
+	out = append(out, tail...)
+	return out, removed
+}
+
+// StripVehicleTrackers removes advanced_tracker (0xbcd8a25f) from all vehicle customisation payloads
+// in block 0x7e56d644 and recomputes each modified payload's CRC-32 checksum ($0x5405a4f4) so in-game
+// mod shops accept stolen/special vehicles.
+func StripVehicleTrackers(raw []byte) ([]byte, []string, error) {
+	c, err := jsav.Parse(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	pBody, ok, err := c.DecodeBlock(BlockVehPayloads)
+	if err != nil || !ok || pBody == nil {
+		return nil, nil, fmt.Errorf("vehicle payload block 0x7e56d644 missing")
+	}
+	list, ok := pBody["$0x74b31be3"].([]any)
+	if !ok {
+		return raw, []string{"no vehicle payloads found in 0x7e56d644"}, nil
+	}
+	blkBytes, _ := c.BlockBytes(BlockVehPayloads)
+	ent, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockVehPayloads))
+	cur := blkBytes
+	cleanedCount := 0
+	removedWords := 0
+
+	for i, rawElem := range list {
+		em, ok := rawElem.(map[string]any)
+		if !ok {
+			continue
+		}
+		blobInts := extractInt64Data(em["$0x08ccb621"])
+		if len(blobInts) < 54 {
+			continue
+		}
+		blob := make([]byte, len(blobInts))
+		for j, b := range blobInts {
+			blob[j] = byte(b & 0xff)
+		}
+		newBlob, rem := stripTrackerFromVehicleBlob(blob)
+		if rem == 0 {
+			continue
+		}
+		newInts := make([]int64, len(newBlob))
+		for j, b := range newBlob {
+			newInts[j] = int64(b)
+		}
+		newCRC := crc32.ChecksumIEEE(newBlob)
+		oldCRC, _ := asInt64(em["$0x5405a4f4"])
+		var crcVal int64 = int64(newCRC)
+		if oldCRC < 0 && newCRC >= 0x80000000 {
+			crcVal = int64(int32(newCRC))
+		}
+		dataPath := jsav.ExpandBlockPath(ent, cur, fmt.Sprintf("$0x74b31be3.%d.$0x08ccb621.$data", i))
+		cur, _, _, err = jsav.EditJSONPath(cur, dataPath, formatInt64ArrayJSON(newInts), false)
+		if err != nil {
+			return nil, nil, err
+		}
+		crcPath := jsav.ExpandBlockPath(ent, cur, fmt.Sprintf("$0x74b31be3.%d.$0x5405a4f4", i))
+		cur, _, _, err = jsav.EditJSONPath(cur, crcPath, fmt.Sprintf("%d", crcVal), false)
+		if err != nil {
+			return nil, nil, err
+		}
+		cleanedCount++
+		removedWords += rem
+	}
+	if cleanedCount == 0 {
+		return raw, []string{"no advanced_tracker (0xbcd8a25f) parts found in vehicle payloads"}, nil
+	}
+	rebuilt, err := c.ReplaceBlocks(map[uint32][]byte{BlockVehPayloads: cur})
+	if err != nil {
+		return nil, nil, err
+	}
+	return rebuilt, []string{fmt.Sprintf("stripped %d advanced_tracker part(s) across %d vehicle payload(s) (CRC32 refreshed)", removedWords, cleanedCount)}, nil
+}
+
+// cleanScriptVehicleTracking strips references to deleted vehicle GUIDs from ScriptVehicleTracking (0x39f9d084)
+// matching Save Garage v1.44.2+ (personal $0x0e889caa, world-pos $0xe2508dec, impound $0x464def97,
+// last-driven $0x7babc747 -> -1, single-entry $0xdc7073fc -> 0).
+func cleanScriptVehicleTracking(c *jsav.Container, deletedUIDs map[uint64]bool) ([]byte, bool, error) {
+	body, ok, err := c.DecodeBlock(BlockVehTracking)
+	if err != nil || !ok || body == nil {
+		return nil, false, nil
+	}
+	blkBytes, _ := c.BlockBytes(BlockVehTracking)
+	ent, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockVehTracking))
+	cur := blkBytes
+	changed := false
+
+	// Replace UID entries with 0 (or -1 for last-driven $0x7babc747) wherever found in tracking lists
+	type trackSpec struct {
+		key      string
+		sentinel int64
+	}
+	specs := []trackSpec{
+		{"$0x0e889caa", 0},  // personal-vehicle list
+		{"$0xe2508dec", 0},  // world-position list
+		{"$0x464def97", 0},  // impound list
+		{"$0x7babc747", -1}, // last-driven list
+		{"$0xdc7073fc", 0},  // single-entry list
+	}
+	for _, sp := range specs {
+		node, exists := body[sp.key]
+		if !exists {
+			continue
+		}
+		vals := extractInt64Data(node)
+		if len(vals) == 0 {
+			continue
+		}
+		mod := false
+		for i, v := range vals {
+			if v != 0 && deletedUIDs[uint64(v)] {
+				vals[i] = sp.sentinel
+				mod = true
+			}
+		}
+		if mod {
+			subPath := sp.key + ".$data"
+			if _, isArr := node.([]any); isArr {
+				subPath = sp.key
+			}
+			p := jsav.ExpandBlockPath(ent, cur, subPath)
+			next, _, _, eErr := jsav.EditJSONPath(cur, p, formatInt64ArrayJSON(vals), false)
+			if eErr != nil {
+				return nil, false, eErr
+			}
+			cur = next
+			changed = true
+		}
+	}
+	return cur, changed, nil
 }
 
 // RemoveAircraftVehicles removes all RiskyAircraftModels from garage slots.

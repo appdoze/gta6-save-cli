@@ -10,8 +10,8 @@ import (
 
 // UnlockChallengeSet sets completion flags in block 0x3000010d (and replaces pSaveParam with the
 // empty parameter {"$type":"0x209f39e2"}). When "cheats" / "0xd6d53427" / "all" is requested,
-// it ALSO sets bit 2 (state |= 2) for all 61 PS5-verified cheat unlock IDs in unlock list blocks
-// 0x6df5d2cf and 0x7f587594 so cheats are actually unlocked in-game (not just marked done).
+// it ALSO sets bit 2 (state |= 2) for all 62 PS5-verified cheat unlock IDs (including Super Jump
+// 0x5469bc9c) in unlock list blocks 0x6df5d2cf and 0x7f587594 so cheats are actually unlocked in-game.
 func UnlockChallengeSet(raw []byte, targetSetIDs []string) ([]byte, []string, error) {
 	c, err := jsav.Parse(raw)
 	if err != nil {
@@ -169,4 +169,78 @@ func UnlockChallengeSet(raw []byte, targetSetIDs []string) ([]byte, []string, er
 		return nil, nil, err
 	}
 	return rebuilt, actions, nil
+}
+
+// SetUnlockListStateMask ORs `stateMask` into every matching hash's packed state across unlock list
+// blocks 0x6df5d2cf and 0x7f587594 (e.g. mask=2 for cheats/tools/activities/StoryCheatMarker,
+// mask=15 for weapon variants and owned garments so they become equippable/visible on PS5).
+// If onlyFromZero is true, only entries currently at state == 0 are raised to stateMask.
+func SetUnlockListStateMask(raw []byte, targetHashes []uint32, stateMask int64, onlyFromZero bool, label string) ([]byte, []string, error) {
+	if len(targetHashes) == 0 {
+		return raw, nil, nil
+	}
+	c, err := jsav.Parse(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	want := make(map[uint32]bool, len(targetHashes))
+	for _, h := range targetHashes {
+		want[h] = true
+	}
+	replacements := map[uint32][]byte{}
+	updated := 0
+	for _, blkH := range []uint32{BlockUnlockList0, BlockToolsUnlock} {
+		ubody, okU, uErr := c.DecodeBlock(blkH)
+		if uErr != nil || !okU || ubody == nil {
+			continue
+		}
+		hashes := extractUint32Data(ubody["$0xc17a88eb"])
+		states := extractInt64Data(ubody["$0xd681b464"])
+		n := len(hashes)
+		if len(states) < n {
+			n = len(states)
+		}
+		changed := false
+		for i := 0; i < n; i++ {
+			if !want[hashes[i]] {
+				continue
+			}
+			if onlyFromZero && states[i] != 0 {
+				continue
+			}
+			next := states[i] | stateMask
+			if next != states[i] {
+				states[i] = next
+				changed = true
+				updated++
+			}
+		}
+		if changed {
+			uBytes, _ := c.BlockBytes(blkH)
+			uEnt, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", blkH))
+			p := jsav.ExpandBlockPath(uEnt, uBytes, "$0xd681b464.$data")
+			newU, _, _, eErr := jsav.EditJSONPath(uBytes, p, formatInt64ArrayJSON(states), false)
+			if eErr != nil {
+				return nil, nil, fmt.Errorf("update unlock list 0x%08x: %w", blkH, eErr)
+			}
+			replacements[blkH] = newU
+		}
+	}
+	if label == "" {
+		label = "unlock items"
+	}
+	action := fmt.Sprintf("%s (0x6df5d2cf / 0x7f587594): updated %d entry(s) with mask 0x%x", label, updated, stateMask)
+	if len(replacements) == 0 {
+		return raw, []string{action}, nil
+	}
+	rebuilt, err := c.ReplaceBlocks(replacements)
+	if err != nil {
+		return nil, nil, err
+	}
+	return rebuilt, []string{action}, nil
+}
+
+// EnableCheatsBeforeEnding sets StoryCheatMarker (0xca39875f) bit 2 so cheats are usable before finishing the story.
+func EnableCheatsBeforeEnding(raw []byte) ([]byte, []string, error) {
+	return SetUnlockListStateMask(raw, []uint32{StoryCheatMarker}, 2, false, "cheats-before-ending marker (0xca39875f)")
 }

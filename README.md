@@ -49,17 +49,18 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 ### Phase 2 — Money, Player, World & Cheats
 ```powershell
 # Note: --bank fills existing checking boxes/stacks up to their current container capacity (up to $999,999,999 ceiling if stacks exist)
-.\bin\gta6lab.exe money --file .\SARC0000 --lucia-cash 20000 --jason-cash 20000 --savings 2000000 --bank 1500000 --apply
+.\bin\gta6lab.exe money --file .\SARC0000 --lucia-cash 20000 --jason-cash 20000 --savings 2000000 --bank 1500000 --house-stash 20000 --rainy-day 250000 --clear-cheat-flag --apply
 .\bin\gta6lab.exe money --file .\SARC0000 --max --apply
-.\bin\gta6lab.exe player --file .\SARC0000 --active jason --health 250 --armour 150 --relationship 100 --apply
+.\bin\gta6lab.exe player --file .\SARC0000 --active jason --health 250 --armour 150 --relationship 100 --rel-locked false --unlock-phone-apps --apply
 .\bin\gta6lab.exe world --file .\SARC0000 --time 18:30:00 --date 2026-12-02 --teleport "vice-beach" --reveal-map --apply
-.\bin\gta6lab.exe cheats --file .\SARC0000 --set cheats --apply
+.\bin\gta6lab.exe cheats --file .\SARC0000 --set cheats --allow-before-ending --apply
 ```
 
 ### Phase 3 — Armory, Consumables, Tools & Wardrobe
 ```powershell
 .\bin\gta6lab.exe armory --file .\SARC0000 --safe-ammo --max-consumables --grant-tools --apply
 .\bin\gta6lab.exe wardrobe --file .\SARC0000
+.\bin\gta6lab.exe wardrobe --file .\SARC0000 --reset-vest --strip-outfit-hiders --unlock-state15 --apply
 ```
 
 ### Phase 4 — Garage, Add/Import Vehicle, Custom Plates & Subsystem Transplant
@@ -67,6 +68,7 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 .\bin\gta6lab.exe garage --file .\SARC0000 --list
 .\bin\gta6lab.exe garage --file .\SARC0000 --add-car "Carbon RS" --apply
 .\bin\gta6lab.exe garage --file .\SARC0000 --set-plate-idx 30 --plate "GTA6LAB" --apply
+.\bin\gta6lab.exe garage --file .\SARC0000 --strip-trackers --apply
 .\bin\gta6lab.exe garage --file .\SARC0000 --remove-aircraft --apply
 .\bin\gta6lab.exe garage --file .\SARC0000 --export-idx 30 --out .\rhino_donor.json
 .\bin\gta6lab.exe garage --file .\my_SARC0006 --import-car .\rhino_donor.json --apply
@@ -80,7 +82,7 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 # One-command 100% Progression preset (clean 100%, 889 fog regions, achievements, challenges, tools, $2M savings)
 .\bin\gta6lab.exe preset --file .\SARC0006 --name 100pct --apply
 
-# One-command 100% + Modded Mega preset (adds all 61 cheats, max cash/bank/savings, max ammo, all 8 PS5 consumables, armour 150, strips risky aircraft)
+# One-command 100% + Modded Mega preset (adds all 62 cheats incl. Super Jump, max cash/bank/savings, max ammo, all 8 PS5 consumables, armour 150, strips risky aircraft)
 .\bin\gta6lab.exe preset --file .\SARC0006 --name modded-mega --apply
 
 .\bin\gta6lab.exe complete --file .\SARC0000 --overall 100 --story 100 --apply

@@ -498,6 +498,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		jason := fs.Int64("jason-cash", -1, "Set Jason pocket cash (0..20000)")
 		bank := fs.Int64("bank", -1, "Set checking/bank balance (0..999999999)")
 		savings := fs.Int64("savings", -1, "Set Family Savings (0..2000000)")
+		houseStash := fs.Int64("house-stash", -1, "Set house stash cash box 0xf03af3b9 (0..20000)")
+		rainyDay := fs.Int64("rainy-day", -1, "Set Jason's Rainy Day Fund 0x809f0363 (0..1000000)")
+		clearCheat := fs.Bool("clear-cheat-flag", false, "Clear moneyCheated flag ($0xa3808255 in SimpleVariables) to 0")
 		maxAll := fs.Bool("max", false, "Fill all existing money boxes to safe caps")
 		forceFrozen := fs.Bool("force-frozen", false, "Override early-story frozen bank account guard")
 		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
@@ -508,7 +511,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "error: --file is required")
 			return 1
 		}
-		req := gta6.MoneyEdit{MaxAll: *maxAll, ForceFrozen: *forceFrozen}
+		req := gta6.MoneyEdit{MaxAll: *maxAll, ForceFrozen: *forceFrozen, ClearCheatFlag: *clearCheat}
 		if *lucia >= 0 {
 			req.LuciaCash = lucia
 		}
@@ -520,6 +523,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		if *savings >= 0 {
 			req.FamilySavings = savings
+		}
+		if *houseStash >= 0 {
+			req.HouseStash = houseStash
+		}
+		if *rainyDay >= 0 {
+			req.RainyDayFund = rainyDay
 		}
 		t := jsav.Target{File: *file, ZipEntry: *ze}
 		raw, err := jsav.ReadTarget(t)
@@ -544,7 +553,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		arm := fs.Float64("armour", -1, "Set worn vest armour (0..150)")
 		rel := fs.Int64("relationship", -1, "Set relationship score (0..100)")
 		relLvl := fs.Int64("rel-level", -1, "Set relationship level (0..4)")
-		relLock := fs.String("rel-locked", "", "Set relationship locked: true or false")
+		relLock := fs.String("rel-locked", "", "Set relationship locked: true or false (false also clears disabled $0xa166f47a)")
+		unlockPhone := fs.Bool("unlock-phone-apps", false, "OR phone apps bitfield ($0x13964c2c) with 8111 (unlocks Scooter Bros early)")
 		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
 		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
 			return code
@@ -553,7 +563,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "error: --file is required")
 			return 1
 		}
-		req := gta6.PlayerEdit{ActiveCharacter: *active}
+		req := gta6.PlayerEdit{ActiveCharacter: *active, UnlockPhoneApps: *unlockPhone}
 		if *hp >= 0 {
 			req.Health = hp
 		}
@@ -668,7 +678,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fs := flag.NewFlagSet("cheats", flag.ContinueOnError)
 		file := fs.String("file", "", "Path to JSAV save or ZIP")
 		ze := fs.String("zip-entry", "", "Optional ZIP entry")
-		setID := fs.String("set", "cheats", "Challenge set(s) to unlock: cheats, achievements, all, or 0x...")
+		setID := fs.String("set", "cheats", "Challenge set(s) to unlock: cheats (all 62 incl. Super Jump), achievements, all, or 0x...")
+		allowBeforeEnding := fs.Bool("allow-before-ending", false, "Also set StoryCheatMarker (0xca39875f) so cheats work before finishing the story")
 		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
 		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
 			return code
@@ -687,6 +698,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			fmt.Fprintln(stderr, "error:", err)
 			return 1
+		}
+		if *allowBeforeEnding {
+			var bActs []string
+			next, bActs, err = gta6.EnableCheatsBeforeEnding(next)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			actions = append(actions, bActs...)
 		}
 		return finishMutation(t, raw, next, actions, *apply, stdout, stderr)
 
@@ -738,6 +758,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fs := flag.NewFlagSet("wardrobe", flag.ContinueOnError)
 		file := fs.String("file", "", "Path to JSAV save or ZIP")
 		ze := fs.String("zip-entry", "", "Optional ZIP entry")
+		resetVest := fs.Bool("reset-vest", false, "PS5 vest-color fix: remove permanent vest slots and zero ArmourParts so a new vest color can be bought")
+		stripHiders := fs.Bool("strip-outfit-hiders", false, "Remove known PS5 outfit-hiding garment hashes from saved outfits")
+		unlockState15 := fs.Bool("unlock-state15", false, "Raise owned garments/weapon variants at unlock state 0 up to state 15 so they show/equip on PS5")
+		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
 		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
 			return code
 		}
@@ -750,6 +774,38 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			fmt.Fprintln(stderr, "error:", err)
 			return 1
+		}
+		if *resetVest || *stripHiders || *unlockState15 {
+			cur := raw
+			var actions []string
+			if *resetVest {
+				var acts []string
+				cur, acts, err = gta6.ResetBodyArmourVest(cur)
+				if err != nil {
+					fmt.Fprintln(stderr, "error:", err)
+					return 1
+				}
+				actions = append(actions, acts...)
+			}
+			if *stripHiders {
+				var acts []string
+				cur, acts, err = gta6.StripOutfitHiders(cur)
+				if err != nil {
+					fmt.Fprintln(stderr, "error:", err)
+					return 1
+				}
+				actions = append(actions, acts...)
+			}
+			if *unlockState15 {
+				var acts []string
+				cur, acts, err = gta6.UnlockOwnedItemsState15(cur)
+				if err != nil {
+					fmt.Fprintln(stderr, "error:", err)
+					return 1
+				}
+				actions = append(actions, acts...)
+			}
+			return finishMutation(t, raw, cur, actions, *apply, stdout, stderr)
 		}
 		rep, err := gta6.InspectWardrobe(raw, t.Display())
 		if err != nil {
@@ -772,6 +828,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		plateText := fs.String("plate", "", "New 1..8 char ASCII license plate")
 		removeStr := fs.String("remove", "", "Comma-separated vehicle indices to remove from garage")
 		removeAir := fs.Bool("remove-aircraft", false, "Remove risky aircraft models from garage slots")
+		stripTrackers := fs.Bool("strip-trackers", false, "Strip advanced_tracker (0xbcd8a25f) from vehicle payloads so mod shops accept them")
 		exportIdx := fs.Int("export-idx", -1, "Export one vehicle donor JSON by index")
 		outPath := fs.String("out", "", "Output JSON path for --export-idx (omit to print to stdout)")
 		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
@@ -844,6 +901,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			return finishMutation(t, raw, next, []string{msg}, *apply, stdout, stderr)
+		}
+		if *stripTrackers {
+			next, acts, err := gta6.StripVehicleTrackers(raw)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			return finishMutation(t, raw, next, acts, *apply, stdout, stderr)
 		}
 		if *removeAir {
 			next, removed, err := gta6.RemoveAircraftVehicles(raw)

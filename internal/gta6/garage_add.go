@@ -149,7 +149,9 @@ func AddStockVehicle(raw []byte, spec StockVehicleInput, allowAircraft, allowUnc
 		"$0xbe8e255c": int64(itemH),
 		"$0x12ae4287": int64(slotHash),
 		"$0xe3fead7a": 1,
-		"$0xd65b1f97": 0, // no stale carId pointing to another car's payload
+		"$0xd65b1f97": 0,               // no stale carId pointing to another car's payload
+		"$0x6a775761": 0,               // LastRadioStations = 0 (game-authentic Save Garage v1.44.2+)
+		"$0x92a4c710": GarageVehBitSet, // VehicleBitSets = 32 (0x20) if present in vsub
 	}
 
 	blkBytes, _ := c.BlockBytes(BlockInventory)
@@ -272,11 +274,34 @@ func ImportVehicleDonor(raw []byte, donor *VehicleDonor, allowAircraft bool) ([]
 			return nil, "", err
 		}
 		clonedElem["$0x1b60404d"] = int64(int32(freshPID))
-		// Verify / refresh payload CRC32
+		// Enforce Save Garage v1.44.2+ PS5 invariants on imported vehicle blob:
+		// 1) Strip advanced_tracker (0xbcd8a25f) so mod shops accept the car
+		// 2) Ensure bytes 24..25 hold a nonzero 16-bit record number (((id>>16)^id)&0xffff || 1)
+		// 3) Recompute IEEE CRC-32 checksum ($0x5405a4f4)
 		if blobInts := extractInt64Data(clonedElem["$0x08ccb621"]); len(blobInts) >= 54 {
 			blob := make([]byte, len(blobInts))
 			for i, b := range blobInts {
 				blob[i] = byte(b & 0xff)
+			}
+			if cleaned, removed := stripTrackerFromVehicleBlob(blob); removed > 0 {
+				blob = cleaned
+			}
+			if blob[24] == 0 && blob[25] == 0 {
+				recNum := uint16(((freshPID >> 16) ^ freshPID) & 0xffff)
+				if recNum == 0 {
+					recNum = 1
+				}
+				blob[24] = byte(recNum & 0xff)
+				blob[25] = byte(recNum >> 8)
+			}
+			newInts := make([]int64, len(blob))
+			for i, b := range blob {
+				newInts[i] = int64(b)
+			}
+			if bm, ok := clonedElem["$0x08ccb621"].(map[string]any); ok {
+				bm["$data"] = newInts
+			} else {
+				clonedElem["$0x08ccb621"] = newInts
 			}
 			crc := crc32.ChecksumIEEE(blob)
 			oldCRC, _ := asInt64(clonedElem["$0x5405a4f4"])

@@ -8,12 +8,15 @@ import (
 
 // MoneyEdit specifies optional cap-aware money updates. Nil fields are left untouched.
 type MoneyEdit struct {
-	LuciaCash     *int64
-	JasonCash     *int64
-	Bank          *int64
-	FamilySavings *int64
-	MaxAll        bool
-	ForceFrozen   bool
+	LuciaCash      *int64
+	JasonCash      *int64
+	Bank           *int64
+	FamilySavings  *int64
+	HouseStash     *int64 // 0..20,000 (cash child under 0xf03af3b9 / property_storage)
+	RainyDayFund   *int64 // 0..1,000,000 (cash child under 0x809f0363 / property_storage)
+	ClearCheatFlag bool   // Clears SimpleVariables 0x765fb4e3 -> $0xa3808255 (moneyCheated) to 0
+	MaxAll         bool
+	ForceFrozen    bool
 }
 
 // EditMoney surgically updates money amounts inside Inventory block 0xd3f59a5e
@@ -191,6 +194,56 @@ func EditMoney(raw []byte, req MoneyEdit) ([]byte, []string, error) {
 			}
 		}
 
+		// House stash (0xf03af3b9) and Jason's Rainy Day Fund (0x809f0363) under property_storage (0xbad2e902)
+		updateBoxCash := func(boxItem uint32, want *int64, capAmt int64, label string) error {
+			if want == nil {
+				return nil
+			}
+			if *want < 0 || *want > capAmt {
+				return fmt.Errorf("%s %d out of safe bounds 0..%d", label, *want, capAmt)
+			}
+			reg := extractInt64Data(cm["$0xd558e4da"])
+			uids := extractInt64Data(sub["$0xb4bfeab1"])
+			parents := extractInt64Data(sub["$0xc5730137"])
+			if len(reg) == 0 || len(uids) == 0 || len(parents) == 0 {
+				return nil
+			}
+			boxUIDs := map[uint64]bool{}
+			for i := 0; i < n && i < len(uids); i++ {
+				if items[i] == boxItem {
+					boxUIDs[uint64(uids[i])] = true
+				}
+			}
+			if len(boxUIDs) == 0 {
+				return nil
+			}
+			updated := 0
+			for i := 0; i < n && i < len(parents); i++ {
+				if items[i] != ItemMoneyCat {
+					continue
+				}
+				p := parents[i]
+				if p >= 0 && int(p) < len(reg) && boxUIDs[uint64(reg[p])] {
+					if amts[i] != *want {
+						amts[i] = *want
+						changed = true
+					}
+					updated++
+					break
+				}
+			}
+			if updated > 0 {
+				actions = append(actions, fmt.Sprintf("%s -> $%d", label, *want))
+			}
+			return nil
+		}
+		if err := updateBoxCash(ItemHouseStash, req.HouseStash, MaxHouseStash, "House Stash"); err != nil {
+			return err
+		}
+		if err := updateBoxCash(ItemRainyDayFund, req.RainyDayFund, MaxRainyDayFund, "Rainy Day Fund"); err != nil {
+			return err
+		}
+
 		if changed {
 			path := jsav.ExpandBlockPath(ent, curBlk, fmt.Sprintf("$0x789bdd41.%d.$0xfc8f2620.$0xe3fead7a.$data", invIdx))
 			nextBlk, _, _, err := jsav.EditJSONPath(curBlk, path, formatInt64ArrayJSON(amts), false)
@@ -208,10 +261,38 @@ func EditMoney(raw []byte, req MoneyEdit) ([]byte, []string, error) {
 	if err := updateContainer(1, req.JasonCash, nil, nil, req.MaxAll); err != nil {
 		return nil, nil, err
 	}
-	if len(actions) == 0 {
+
+	replacements := map[uint32][]byte{}
+	if string(curBlk) != string(blkBytes) {
+		replacements[BlockInventory] = curBlk
+	}
+
+	// Clear moneyCheated flag ($0xa3808255 in SimpleVariables 0x765fb4e3) if requested
+	if req.ClearCheatFlag {
+		if svBytes, hasSV := c.BlockBytes(BlockWorldClock); hasSV {
+			if svBody, okSV, _ := c.DecodeBlock(BlockWorldClock); okSV && svBody != nil {
+				if curFlag, hasF := asInt64(svBody["$0xa3808255"]); hasF {
+					if curFlag != 0 {
+						svEnt, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockWorldClock))
+						p := jsav.ExpandBlockPath(svEnt, svBytes, "$0xa3808255")
+						newSV, _, _, eErr := jsav.EditJSONPath(svBytes, p, "0", false)
+						if eErr != nil {
+							return nil, nil, fmt.Errorf("clear moneyCheated flag: %w", eErr)
+						}
+						replacements[BlockWorldClock] = newSV
+						actions = append(actions, fmt.Sprintf("cleared moneyCheated flag ($0xa3808255: %d -> 0)", curFlag))
+					} else {
+						actions = append(actions, "moneyCheated flag ($0xa3808255) already 0")
+					}
+				}
+			}
+		}
+	}
+
+	if len(replacements) == 0 {
 		return raw, actions, nil
 	}
-	rebuilt, err := c.ReplaceBlocks(map[uint32][]byte{BlockInventory: curBlk})
+	rebuilt, err := c.ReplaceBlocks(replacements)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -22,15 +22,28 @@ const (
 	BlockLooks        uint32 = 0x9653b39d
 	BlockFogOfWar     uint32 = 0x6ac593ca
 	BlockChallenges   uint32 = 0x3000010d
-	BlockUnlockList0  uint32 = 0x6df5d2cf // Unlock list page 0 (36 of 61 cheats + tools)
-	BlockToolsUnlock  uint32 = 0x7f587594 // Unlock list page 1 (25 of 61 cheats + tools)
+	BlockUnlockList0  uint32 = 0x6df5d2cf // Unlock list page 0 (36 of 62 cheats + tools)
+	BlockToolsUnlock  uint32 = 0x7f587594 // Unlock list page 1 (26 of 62 cheats incl. Super Jump + tools)
 	BlockVehPayloads  uint32 = 0x7e56d644
+	BlockVehTracking  uint32 = 0x39f9d084 // ScriptVehicleTracking
+	BlockPhone        uint32 = 0x96f1a1c3 // Phone apps bitfield ($0x13964c2c)
+	BlockHouseRepairs uint32 = 0xbb410330 // Jason's house repairs
+	BlockContentPools uint32 = 0xba7a26ca // ContentPools (e.g. Hit 'n' Run VC races)
 	BlockLedger       uint32 = 0x6296c122
 
-	ItemMoneyCat  uint32 = 0x7c407083
-	SlotCash      uint32 = 0xf8248dc6
-	FrozenParent  uint32 = 0xb26ad4a1 // joaat("bank_frozen")
-	SlotAmmo      uint32 = 0xb0117842
+	ItemMoneyCat        uint32 = 0x7c407083
+	ItemPropertyStorage uint32 = 0xbad2e902 // joaat("property_storage")
+	ItemHouseStash      uint32 = 0xf03af3b9 // House stash cash box ($0..$20,000)
+	ItemRainyDayFund    uint32 = 0x809f0363 // Jason's rainy day fund ($0..$1,000,000)
+	ItemAdvancedTracker uint32 = 0xbcd8a25f // joaat("advanced_tracker") — causes mod shop refusal
+
+	SlotCash               uint32 = 0xf8248dc6
+	FrozenParent           uint32 = 0xb26ad4a1 // joaat("bank_frozen")
+	SlotAmmo               uint32 = 0xb0117842
+	SlotWardrobeArmorTorso uint32 = 0x9fd13851 // joaat("slotid_wardrobe_armor_torso")
+	SlotLockerArmor01      uint32 = 0x1d9bc810 // joaat("slotid_locker_armor_01")
+	SlotLockerArmor02      uint32 = 0xf4c2765e // joaat("slotid_locker_armor_02")
+	SlotLockerArmor03      uint32 = 0xc2cd9275 // joaat("slotid_locker_armor_03")
 
 	StatTotalProgress uint32 = 0xd3526971
 	QualOverall       uint32 = 0x00000000
@@ -39,15 +52,30 @@ const (
 	CharHashLucia uint32 = 0xd058819f
 	CharHashJason uint32 = 0x072b3ff4
 
-	StoryCheatMarker uint32 = 0xca39875f
+	PhoneOwnerJason uint32 = 0x87435872
+	PhoneOwnerLucia uint32 = 0x1786051b
 
-	MaxPocketCash    int64   = 20000
-	MaxFamilySavings int64   = 2000000
-	MaxBankBalance   int64   = 999999999
-	MaxCheckingStack int64   = 1500000
-	MaxSafeHealth    float64 = 250.0
-	MaxGaragePhone   int     = 40
-	KnownFogTotal    int     = 888
+	StoryCheatMarker  uint32 = 0xca39875f
+	CheatSuperJumpID  uint32 = 0x5469bc9c // joaat("unlock_cheat_player_jump_super") (62nd cheat, PS5-confirmed!)
+	StuntJump130Hash  uint32 = 0x60b335d5 // 130th stunt jump (PS5-confirmed)
+	LiquorStore14Hash uint32 = 0xcbcf59dd // Dutch Courage (14th liquor store, PS5-confirmed)
+	HiddenOutfitSlot  uint32 = 0xa1205245 // Never displayed at wardrobe on PS5
+
+	BankFullyHitFlags      int64 = 0x80680 // hit (0x80000) | fully hit (0x80) | registers (0x200) | safe (0x400)
+	BankFullyHitVaultFlags int64 = 0x80e80 // BankFullyHitFlags | vault (0x800)
+	PhoneAppsUnlockMask    int64 = 8111    // Every app bit seen in played saves (unlocks Scooter Bros in Ch. 1)
+
+	MaxPocketCash     int64   = 20000
+	MaxHouseStash     int64   = 20000
+	MaxRainyDayFund   int64   = 1000000
+	MaxFamilySavings  int64   = 2000000
+	MaxBankBalance    int64   = 999999999
+	MaxCheckingStack  int64   = 1500000
+	MaxSafeHealth     float64 = 250.0
+	MaxGaragePhone    int     = 40
+	MaxInventoryItems int     = 5328 // PS5-confirmed safe per-character inventory Items entries
+	KnownFogTotal     int     = 889
+	GarageVehBitSet   int64   = 32 // 0x20: game-authentic garage VehicleBitSets (Save Garage v1.44.2+)
 )
 
 var bankSlotCaps = map[uint32]int64{
@@ -112,8 +140,8 @@ var KnownTools = []struct {
 	{0x311b5b76, "Tracker jammer"},
 }
 
-// KnownCheatUnlockIDs holds the 61 PS5-verified cheat unlock item IDs in blocks 0x6df5d2cf and 0x7f587594
-// (from EizoVoid's GTA-VI-61-CheatCodes-Unlocker / Save Garage cheatdata.py, GPL-3.0).
+// KnownCheatUnlockIDs holds all 62 PS5-verified cheat unlock item IDs in blocks 0x6df5d2cf and 0x7f587594
+// (61 from EizoVoid's GTA-VI-61-CheatCodes-Unlocker / Save Garage cheatdata.py + 62nd Super Jump 0x5469bc9c from Save Garage v1.43.7, GPL-3.0).
 var KnownCheatUnlockIDs = []uint32{
 	0x7f287fc1, 0x1dbf68a3, 0x008ed056, 0xb4d6e48e, 0xc8ebd173, 0x19129ec4,
 	0x469e81ec, 0xaa4633e9, 0xd0a22d4c, 0xfde0f9ee, 0x9dee5781, 0x3adb11e6,
@@ -125,7 +153,34 @@ var KnownCheatUnlockIDs = []uint32{
 	0xe117791c, 0xd5998d92, 0x9b194b6f, 0xd32171b5, 0xa43f93f2, 0xb5fe376f,
 	0x7ec5c8ff, 0x90676c42, 0x5b080184, 0x6cd2a519, 0x8053cbf3, 0x91e96f1e,
 	0x5b9e0288, 0xbb75eddf, 0xa8d04890, 0xbb7eeded, 0x853f816f, 0x980126f2,
-	0xf1bbda66,
+	0xf1bbda66, CheatSuperJumpID,
+}
+
+// KnownOutfitHiderHashes lists PS5-confirmed garment hashes that cause the game to hide an entire saved outfit.
+var KnownOutfitHiderHashes = map[uint32]string{
+	0xd63d6549: "Jason sports gloves (hides outfit)",
+	0x39fc8baa: "Lucia military vest (hides outfit)",
+	0xe54125f5: "Work boots (hides outfit)",
+	0x03fc7fc1: "Green vest / Bird in the Hand (hides outfit)",
+	0x82c4094b: "Bird in the Hand piece (hides outfit)",
+}
+
+// KnownVestArmorSlots lists all inventory slots that lock the permanent body armor vest color.
+var KnownVestArmorSlots = map[uint32]bool{
+	SlotWardrobeArmorTorso: true,
+	SlotLockerArmor01:      true,
+	SlotLockerArmor02:      true,
+	SlotLockerArmor03:      true,
+}
+
+// HoopAndAholDiscoveryHashes lists the 5 county basketball hoop discovery categories + Ahol street art (112 pieces).
+var HoopAndAholDiscoveryHashes = map[uint32]string{
+	0x7cb6fc16: "basketball_vicedalecounty",
+	0x3b81b871: "basketball_marianacounty",
+	0x007b0d05: "basketball_kellycounty",
+	0xd6327067: "basketball_leonardcounty",
+	0x08957af2: "basketball_lummoxcounty",
+	0x570bff9c: "ahol_street_art",
 }
 
 var challengeSetLabels = map[string]string{

@@ -165,18 +165,47 @@ func RunDoctorParsed(c *jsav.Container) DoctorReport {
 		}
 	}
 
+	// Check moneyCheated flag ($0xa3808255 in SimpleVariables 0x765fb4e3)
+	if sv, ok, err := c.DecodeBlock(BlockWorldClock); err == nil && ok && sv != nil {
+		if fl, okF := asInt64(sv["$0xa3808255"]); okF && fl != 0 {
+			rep.Issues = append(rep.Issues, DoctorIssue{
+				ID:         "money_cheated_flag",
+				Severity:   "info",
+				Message:    fmt.Sprintf("moneyCheated flag ($0xa3808255) is set to %d", fl),
+				Repairable: "clear-cheat-flag",
+			})
+		}
+	}
+
+	// Check Looks block (0x9653b39d) for PS5 outfit-hiding garments
+	if looks, ok, err := c.DecodeBlock(BlockLooks); err == nil && ok && looks != nil {
+		if hiders := scanOutfitHiders(looks); len(hiders) > 0 {
+			rep.Issues = append(rep.Issues, DoctorIssue{
+				ID:         "outfit_hiders",
+				Severity:   "warning",
+				Message:    fmt.Sprintf("%d PS5 outfit-hiding garment(s) detected in saved outfits: %s", len(hiders), strings.Join(hiders, ", ")),
+				Repairable: "strip-outfit-hiders",
+			})
+		}
+	}
+
 	return rep
 }
 
 var validRepairNames = map[string]bool{
-	"all":             true,
-	"uids":            true,
-	"health":          true,
-	"money-caps":      true,
-	"remove-aircraft": true,
+	"all":                 true,
+	"uids":                true,
+	"health":              true,
+	"money-caps":          true,
+	"remove-aircraft":     true,
+	"clear-cheat-flag":    true,
+	"strip-trackers":      true,
+	"strip-outfit-hiders": true,
+	"unlock-state15":      true,
+	"reset-vest":          true,
 }
 
-// Repair executes one or more surgical Save Doctor repairs ("uids", "health", "money-caps", "remove-aircraft", "all").
+// Repair executes one or more surgical Save Doctor repairs.
 func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 	want := make(map[string]bool)
 	for _, r := range repairs {
@@ -186,13 +215,13 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 				continue
 			}
 			if !validRepairNames[t] {
-				return nil, nil, fmt.Errorf("unknown repair %q (valid: uids, health, money-caps, remove-aircraft, all)", t)
+				return nil, nil, fmt.Errorf("unknown repair %q (valid: uids, health, money-caps, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all)", t)
 			}
 			want[t] = true
 		}
 	}
 	if len(want) == 0 {
-		return nil, nil, fmt.Errorf("no repair specified (valid: uids, health, money-caps, remove-aircraft, all)")
+		return nil, nil, fmt.Errorf("no repair specified (valid: uids, health, money-caps, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all)")
 	}
 	if want["all"] {
 		want["uids"] = true
@@ -405,6 +434,56 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 			cur = next
 			actions = append(actions, fmt.Sprintf("removed %d aircraft from garage: %s", len(removed), strings.Join(removed, ", ")))
 		}
+	}
+
+	// 5. Clear moneyCheated flag ($0xa3808255)
+	if want["clear-cheat-flag"] {
+		next, mActs, err := EditMoney(cur, MoneyEdit{ClearCheatFlag: true})
+		if err != nil {
+			return nil, nil, err
+		}
+		cur = next
+		actions = append(actions, mActs...)
+	}
+
+	// 6. Strip advanced_tracker (0xbcd8a25f) from vehicle customisation payloads
+	if want["strip-trackers"] {
+		next, tActs, err := StripVehicleTrackers(cur)
+		if err != nil {
+			return nil, nil, err
+		}
+		cur = next
+		actions = append(actions, tActs...)
+	}
+
+	// 7. Strip PS5 outfit-hiding garments from saved outfits
+	if want["strip-outfit-hiders"] {
+		next, hActs, err := StripOutfitHiders(cur)
+		if err != nil {
+			return nil, nil, err
+		}
+		cur = next
+		actions = append(actions, hActs...)
+	}
+
+	// 8. Unlock owned garments & weapon variants from state 0 -> 15
+	if want["unlock-state15"] {
+		next, uActs, err := UnlockOwnedItemsState15(cur)
+		if err != nil {
+			return nil, nil, err
+		}
+		cur = next
+		actions = append(actions, uActs...)
+	}
+
+	// 9. Reset permanent body armor vest color lock
+	if want["reset-vest"] {
+		next, vActs, err := ResetBodyArmourVest(cur)
+		if err != nil {
+			return nil, nil, err
+		}
+		cur = next
+		actions = append(actions, vActs...)
 	}
 
 	return cur, actions, nil

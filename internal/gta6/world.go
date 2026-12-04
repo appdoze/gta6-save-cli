@@ -147,7 +147,7 @@ func EditWorld(raw []byte, req WorldEdit) ([]byte, []string, error) {
 		}
 	}
 
-	// 2. Teleport coords (block 0xe528fe31.$0x0c928991)
+	// 2. Teleport coords (sync BOTH ActivePed 0xe528fe31.$0x0c928991 AND ScriptInitialSpawn 0xec2a7ce9.$0x45a134ec.$0xdee94c27.$0x2118c848)
 	if req.Teleport != "" {
 		coords, isApprox, err := parseCoordsOrPreset(req.Teleport)
 		if err != nil {
@@ -174,9 +174,45 @@ func EditWorld(raw []byte, req WorldEdit) ([]byte, []string, error) {
 			}
 		}
 		replacements[BlockActivePed] = cur
+
+		// Sync ScriptInitialSpawn spawn point mirror so both position copies match
+		syncedSpawn := false
+		spawnBytes, hasSpawn := replacements[BlockInitialSpawn]
+		if !hasSpawn {
+			spawnBytes, hasSpawn = c.BlockBytes(BlockInitialSpawn)
+		}
+		if hasSpawn {
+			spawnEnt, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockInitialSpawn))
+			curSpawn := spawnBytes
+			spawnOK := true
+			for _, kv := range []struct {
+				k string
+				v float64
+			}{
+				{"$0x45a134ec.$0xdee94c27.$0x2118c848.$x", coords[0]},
+				{"$0x45a134ec.$0xdee94c27.$0x2118c848.$y", coords[1]},
+				{"$0x45a134ec.$0xdee94c27.$0x2118c848.$z", coords[2]},
+			} {
+				sp := jsav.ExpandBlockPath(spawnEnt, curSpawn, kv.k)
+				nextSpawn, _, _, sErr := jsav.EditJSONPath(curSpawn, sp, formatFloat6(kv.v), false)
+				if sErr != nil {
+					spawnOK = false
+					break
+				}
+				curSpawn = nextSpawn
+			}
+			if spawnOK {
+				replacements[BlockInitialSpawn] = curSpawn
+				syncedSpawn = true
+			}
+		}
+
 		note := ""
+		if syncedSpawn {
+			note += " (synced ActivePed + ScriptInitialSpawn)"
+		}
 		if isApprox {
-			note = " (warning: reference Z height is approximate; verify in-game)"
+			note += " (warning: reference Z height is approximate; verify in-game)"
 		}
 		actions = append(actions, fmt.Sprintf("teleport coords -> (%.3f, %.3f, %.3f)%s", coords[0], coords[1], coords[2], note))
 	}
