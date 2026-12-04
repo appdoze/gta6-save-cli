@@ -308,6 +308,32 @@ var hitNRunVCBestKeys = []uint32{
 	0x7a5097fc, 0x46c130e2, 0xa798728b, 0x6ad2f905, 0x6fcc02f7, 0xb4c441aa, 0x13977f4f,
 }
 
+// Save Garage 1.49.0 engine/activities2.py:312-339 — full races line (PS5-tested 4 Dec 2026).
+const mudClubPoolID uint32 = 0x9ec1083f
+
+type raceGroupSpec struct {
+	Key   string
+	Label string
+	Size  int64
+}
+
+var allRaceGroups = []raceGroupSpec{
+	{"vcgroup", "Hit 'n' Run VC", 9},
+	{"thrillbillymudclubgroup", "Thrillbilly Mud Club", 8},
+	{"gellhornracewaygroup", "Gellhorn Raceway", 11},
+	{"hamletboonespeedwaygroup", "Boone Speedway", 2},
+	{"ambrosiagroup", "Ambrosia Raceway", 2},
+	{"lcgroup", "Animal Crackers", 8},
+}
+
+var raceSeriesUnlockNames = []string{
+	"unlock_racing_boone_speedway",
+	"unlock_racing_gellhorn_raceyway",
+	"unlock_racing_illegal_offroad_racing",
+	"unlock_racing_illegal_street_racing",
+	"unlock_racing_thrillbilly",
+}
+
 var provenMagazineHashes = []uint32{
 	0x1740a366, 0x05063356, 0x4b05caad, 0x9bc2e95d, 0xb99ae042, 0x082aef7e, 0x34c31cda, 0xdbbb16b1,
 	0xf0fad292, 0x8bfd8fef, 0x84c90081, 0xbddb04f2,

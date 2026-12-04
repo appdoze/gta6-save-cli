@@ -3,11 +3,66 @@ package gta6
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
+	"strconv"
+	"strings"
 
 	"gta6-save-cli/internal/joaat"
 	"gta6-save-cli/internal/jsav"
 )
+
+// ParseMoneyAmount parses human-friendly GTA VI money amounts (Vice Editor shorthand):
+// plain integers ("20000"), comma/dollar formatted ("$20,000", "20,000"), and k/m/b
+// decimal suffixes ("20k", "1.5m", "$2.5M", "1b"). Rejects negative or non-finite values.
+func ParseMoneyAmount(raw string) (int64, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, fmt.Errorf("empty money amount")
+	}
+	s = strings.TrimPrefix(s, "$")
+	s = strings.TrimSpace(s)
+	s = strings.ReplaceAll(s, ",", "")
+	s = strings.ReplaceAll(s, "_", "")
+	if s == "" {
+		return 0, fmt.Errorf("invalid money amount %q", raw)
+	}
+	if strings.HasPrefix(s, "-") {
+		return 0, fmt.Errorf("money amount %q cannot be negative", raw)
+	}
+	mult := float64(1)
+	last := s[len(s)-1]
+	switch last {
+	case 'k', 'K':
+		mult = 1_000
+		s = s[:len(s)-1]
+	case 'm', 'M':
+		mult = 1_000_000
+		s = s[:len(s)-1]
+	case 'b', 'B':
+		mult = 1_000_000_000
+		s = s[:len(s)-1]
+	}
+	if s == "" {
+		return 0, fmt.Errorf("invalid money amount %q", raw)
+	}
+	if mult == 1 && !strings.ContainsAny(s, ".eE") {
+		v, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || v < 0 {
+			return 0, fmt.Errorf("invalid money amount %q (examples: 20000, 20k, 1.5m, $20,000)", raw)
+		}
+		return v, nil
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 {
+		return 0, fmt.Errorf("invalid money amount %q (examples: 20000, 20k, 1.5m, $20,000)", raw)
+	}
+	scaled := math.Round(f * mult)
+	if math.IsNaN(scaled) || math.IsInf(scaled, 0) || scaled > float64(math.MaxInt64/2) {
+		return 0, fmt.Errorf("money amount %q overflows range", raw)
+	}
+	return int64(scaled), nil
+}
 
 // Money stats fallback base indices in Stats block 0x0635cbd9 -> $0x97232209
 // (Save Garage engine/money.py:118-123). Resolved dynamically via $0x50983a95 when present.

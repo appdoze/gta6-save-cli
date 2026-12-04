@@ -23,7 +23,7 @@ import (
 	"gta6-save-cli/internal/jsav"
 )
 
-const version = "1.7.0"
+const version = "1.8.0"
 
 func usage(w io.Writer) {
 	fmt.Fprintf(w, `gta6lab v%s — Zero-dependency GTA VI CLI Save Editor (PS5 / Xbox / Victory / Whiplash JSAV & ASAV)
@@ -32,12 +32,13 @@ Safety defaults:
   - Every mutating command previews changes in DRY-RUN mode by default.
   - Pass --apply to commit changes atomically with .orig.bak + timestamped .bak snapshots.
   - Works directly on raw SARC0000/memory.dat files OR inside decoded ZIPs via --zip-entry.
+  - Pass --if-sha256 <hex> on any mutating command to refuse --apply if the save changed since preview (input_sha256 is printed on every dry-run).
   - Pass --out-manual <path> on any mutating command [untested on PS5] to redirect an oversized memory.dat Autosave edit into a manual save slot (e.g. SARC0000) without touching memory.dat.
 
 Commands:
   Phase 1 — Diagnostics, Doctor, Semantic Diff, Hash Lookup & Undo:
     gta6lab inspect     --file <save|zip> [--zip-entry <entry>] [--full]
-    gta6lab doctor      --file <save|zip> [--zip-entry <entry>] [--repair uids|parents|dupes|health|money-caps|make-spendable|remove-aircraft|clear-cheat-flag|strip-trackers|strip-outfit-hiders|unlock-state15|reset-vest|all] [--apply]
+    gta6lab doctor      --file <save|zip> [--zip-entry <entry>] [--repair uids|parents|dupes|health|money-caps|jason-strength|make-spendable|remove-aircraft|clear-cheat-flag|strip-trackers|strip-outfit-hiders|unlock-state15|reset-vest|all] [--apply]
     gta6lab diff        --a <save1> [--a-zip-entry <e>] --b <save2> [--b-zip-entry <e>]
     gta6lab hash        [--joaat <name>] [--hash <0x...>] [--find <text>] [--db <hashes.tsv>] [--max 50]
     gta6lab blocks      --file <save|zip> [--zip-entry <entry>] [--find <hash-or-text>]
@@ -46,8 +47,8 @@ Commands:
     gta6lab undo        --file <save|zip> [--list | --orig] [--apply]
 
   Phase 2 — Core Safe Editors (Money, Player, World, Cheats):
-    gta6lab money       --file <save|zip> [--zip-entry <entry>] [--lucia-cash N] [--jason-cash N] [--bank N] [--savings N] [--house-stash N] [--rainy-day N] [--clear-cheat-flag] [--make-spendable] [--max] [--force-frozen] [--apply]
-    gta6lab player      --file <save|zip> [--zip-entry <entry>] [--active lucia|jason] [--health N] [--max-health N] [--armour N] [--relationship N] [--rel-level 0..4] [--rel-locked true|false] [--criminal-profile F] [--lucia-profile F] [--jason-profile F] [--unlock-phone-apps] [--apply]
+    gta6lab money       --file <save|zip> [--zip-entry <entry>] [--lucia-cash 20k] [--jason-cash 20k] [--bank 1.5m] [--savings "$2,000,000"] [--house-stash 20k] [--rainy-day 1m] [--clear-cheat-flag] [--make-spendable] [--max] [--force-frozen] [--apply]
+    gta6lab player      --file <save|zip> [--zip-entry <entry>] [--active lucia|jason] [--health N] [--max-health N] [--armour N] [--relationship N] [--rel-level 0..4] [--rel-locked true|false] [--criminal-profile F] [--lucia-profile F] [--jason-profile F] [--special-meter 1..100] [--skills 1..99] [--strength 0..4] [--cardio 0..3] [--focus 0..3] [--levels-char both|lucia|jason] [--levels-max] [--unlock-phone-apps] [--apply]
     gta6lab world       --file <save|zip> [--zip-entry <entry>] [--time HH:MM:SS] [--date YYYY-MM-DD] [--teleport x,y,z|place] [--reveal-map [--leave-region <name|auto> (experimental)]] [--fog-from <donor>] [--apply]
     gta6lab cheats      --file <save|zip> [--zip-entry <entry>] [--set cheats|achievements|all|0x...] [--allow-before-ending] [--apply]
 
@@ -55,13 +56,13 @@ Commands:
     gta6lab armory      --file <save|zip> [--zip-entry <entry>] [--safe-ammo | --ammo-cap N] [--allow-overcap] [--max-consumables] [--grant-tools] [--apply]
     gta6lab wardrobe    --file <save|zip> [--zip-entry <entry>] [--reset-vest] [--strip-outfit-hiders] [--unlock-state15] [--apply]
 
-  Phase 4 — Garage, Vehicles & Donor Transplant:
-    gta6lab garage      --file <save|zip> [--zip-entry <entry>] [--list | --list-stolen | --keep-stolen all|idx|0x...|name (experimental) | --add-big rhino|brigade|marshall|all | --add-car <name|hash> [--police [--police-marking <dept>]] [--allow-aircraft] [--allow-experimental] | --import-car <car.json> | --set-plate-idx N --plate "AAA  BBB" | --remove N,M | --remove-aircraft | --unlock-tracker-removal | --strip-trackers (experimental) | --export-idx N --out car.json] [--apply]
+  Phase 4 — Garage, Properties, Vehicles & Donor Transplant:
+    gta6lab garage      --file <save|zip> [--zip-entry <entry>] [--list | --list-properties | --give-property <name|hash|all-garages> [--allow-experimental] | --upgrade-idx <N|all> [--upgrades turbo,transmission,nitrous] | --list-stolen | --keep-stolen all|idx|0x...|name (experimental) | --add-big rhino|brigade|marshall|all | --add-car <name|hash> [--police [--police-marking <dept>]] [--allow-aircraft] [--allow-experimental] | --import-car <car.json> | --set-plate-idx N --plate "AAA  BBB" | --remove N,M | --remove-aircraft | --unlock-tracker-removal | --strip-trackers (experimental) | --export-idx N --out car.json] [--apply]
     gta6lab transplant  --from <donor> [--from-zip-entry <e>] --to <target> [--to-zip-entry <e>] --subsystems fog,challenges,tools,looks,clock,relationship [--apply]
 
   Phase 5 — Presets (100%% & Modded), Real 100%% Completion, Recipes & Layer-2 ASAV:
     gta6lab preset      --file <save|zip> [--zip-entry <entry>] --name <100pct|modded-mega|clean-doctor> [--keep-aircraft] [--force-frozen] [--apply]
-    gta6lab complete    --file <save|zip> [--zip-entry <entry>] [--real-stunts] [--real-robberies] [--real-races] [--real-collectibles] [--real-drones] [--real-hoops] [--real-all] [--real-extras] [--unlock-activities] [--complete-discovery] [--house-repairs] [--overall 0..100] [--story 0..100] [--apply]
+    gta6lab complete    --file <save|zip> [--zip-entry <entry>] [--real-stunts] [--real-robberies] [--real-races] [--real-races-full] [--real-collectibles] [--real-drones] [--real-hoops] [--real-all] [--real-extras] [--unlock-activities] [--complete-discovery] [--house-repairs] [--overall 0..100] [--story 0..100] [--apply]
     gta6lab recipe      --file <save|zip> [--zip-entry <entry>] --recipe <preset.json> [--apply]
     gta6lab asav-inspect --file <asav|zip> [--zip-entry <entry>]
     gta6lab asav-decrypt --file <asav|zip> [--zip-entry <entry>] --key-file <keys.json> --out <SARC.jsav> [--force]
@@ -81,24 +82,40 @@ func main() {
 }
 
 type applyReport struct {
-	File       string   `json:"file"`
-	OutManual  string   `json:"out_manual,omitempty"`
-	Actions    []string `json:"actions"`
-	OldSize    int      `json:"old_size"`
-	NewSize    int      `json:"new_size"`
-	Changed    bool     `json:"changed"`
-	Applied    bool     `json:"applied"`
-	BackupPath string   `json:"backup_path,omitempty"`
-	SHA256     string   `json:"sha256,omitempty"`
+	File        string   `json:"file"`
+	OutManual   string   `json:"out_manual,omitempty"`
+	InputSHA256 string   `json:"input_sha256,omitempty"`
+	Actions     []string `json:"actions"`
+	OldSize     int      `json:"old_size"`
+	NewSize     int      `json:"new_size"`
+	Changed     bool     `json:"changed"`
+	Applied     bool     `json:"applied"`
+	BackupPath  string   `json:"backup_path,omitempty"`
+	SHA256      string   `json:"sha256,omitempty"`
 }
 
-func extractOutManualFlag(args []string) (outManual string, rest []string, err error) {
+func normalizeSHA256Guard(s string) (string, error) {
+	v := strings.TrimSpace(s)
+	if v == "" {
+		return "", nil
+	}
+	v = strings.TrimPrefix(strings.ToLower(v), "sha256:")
+	if len(v) != 64 {
+		return "", fmt.Errorf("--if-sha256 must be a 64-character hex SHA-256 digest (got %q)", s)
+	}
+	if _, err := hex.DecodeString(v); err != nil {
+		return "", fmt.Errorf("--if-sha256 invalid hex digest %q: %w", s, err)
+	}
+	return v, nil
+}
+
+func extractGlobalMutationFlags(args []string) (outManual string, ifSHA256 string, rest []string, err error) {
 	rest = make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--out-manual" || a == "-out-manual" {
 			if i+1 >= len(args) {
-				return "", nil, fmt.Errorf("--out-manual requires a destination manual save path (e.g. SARC0000)")
+				return "", "", nil, fmt.Errorf("--out-manual requires a destination manual save path (e.g. SARC0000)")
 			}
 			outManual = args[i+1]
 			i++
@@ -112,12 +129,47 @@ func extractOutManualFlag(args []string) (outManual string, rest []string, err e
 			outManual = strings.TrimPrefix(a, "-out-manual=")
 			continue
 		}
+		if a == "--if-sha256" || a == "-if-sha256" {
+			if i+1 >= len(args) {
+				return "", "", nil, fmt.Errorf("--if-sha256 requires a 64-hex SHA-256 digest")
+			}
+			ifSHA256 = args[i+1]
+			i++
+			continue
+		}
+		if strings.HasPrefix(a, "--if-sha256=") {
+			ifSHA256 = strings.TrimPrefix(a, "--if-sha256=")
+			continue
+		}
+		if strings.HasPrefix(a, "-if-sha256=") {
+			ifSHA256 = strings.TrimPrefix(a, "-if-sha256=")
+			continue
+		}
 		rest = append(rest, a)
 	}
-	return outManual, rest, nil
+	ifSHA256, err = normalizeSHA256Guard(ifSHA256)
+	if err != nil {
+		return "", "", nil, err
+	}
+	return outManual, ifSHA256, rest, nil
 }
 
-func finishMutationWithManual(t jsav.Target, outManual string, oldRaw, newRaw []byte, actions []string, apply bool, stdout, stderr io.Writer) int {
+func checkIfSHA256(targetDisplay string, oldRaw []byte, expectedSHA string) (string, error) {
+	inSum := sha256.Sum256(oldRaw)
+	actual := hex.EncodeToString(inSum[:])
+	if expectedSHA != "" && !strings.EqualFold(actual, expectedSHA) {
+		return actual, fmt.Errorf("refusing write to %s: --if-sha256 mismatch (file changed since preview; expected %s, got %s)", targetDisplay, expectedSHA, actual)
+	}
+	return actual, nil
+}
+
+func finishMutationWithManual(t jsav.Target, outManual, ifSHA256 string, oldRaw, newRaw []byte, actions []string, apply bool, stdout, stderr io.Writer) int {
+	// U6: Check --if-sha256 optimistic concurrency guard before writing (also validated in dry-run)
+	inputSHA, shaErr := checkIfSHA256(t.Display(), oldRaw, ifSHA256)
+	if shaErr != nil {
+		fmt.Fprintln(stderr, "error:", shaErr)
+		return 1
+	}
 	// R6 + Upgrade #5a: Enforce the PS5 2,080,000-byte Autosave limit (memory.dat / sdimg_sce_sdmemory)
 	// unless the user redirected output to a manual save slot via --out-manual <path>.
 	if outManual != "" {
@@ -131,13 +183,14 @@ func finishMutationWithManual(t jsav.Target, outManual string, oldRaw, newRaw []
 	}
 	changed := !bytes.Equal(oldRaw, newRaw)
 	rep := applyReport{
-		File:      t.Display(),
-		OutManual: outManual,
-		Actions:   actions,
-		OldSize:   len(oldRaw),
-		NewSize:   len(newRaw),
-		Changed:   changed,
-		Applied:   apply && changed,
+		File:        t.Display(),
+		OutManual:   outManual,
+		InputSHA256: inputSHA,
+		Actions:     actions,
+		OldSize:     len(oldRaw),
+		NewSize:     len(newRaw),
+		Changed:     changed,
+		Applied:     apply && changed,
 	}
 	if rep.Actions == nil {
 		rep.Actions = []string{}
@@ -218,13 +271,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	sub := args[0]
-	outManual, subArgs, err := extractOutManualFlag(args[1:])
+	outManual, ifSHA256, subArgs, err := extractGlobalMutationFlags(args[1:])
 	if err != nil {
 		fmt.Fprintln(stderr, "error:", err)
 		return 1
 	}
 	finishMutation := func(t jsav.Target, oldRaw, newRaw []byte, actions []string, apply bool, stdout, stderr io.Writer) int {
-		return finishMutationWithManual(t, outManual, oldRaw, newRaw, actions, apply, stdout, stderr)
+		return finishMutationWithManual(t, outManual, ifSHA256, oldRaw, newRaw, actions, apply, stdout, stderr)
 	}
 
 	switch sub {
@@ -269,7 +322,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 		file := fs.String("file", "", "Path to decoded GTA VI JSAV save or ZIP")
 		ze := fs.String("zip-entry", "", "Optional entry inside ZIP")
-		repair := fs.String("repair", "", "Comma-separated repairs: dupes, uids, parents, health, money-caps, make-spendable, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all (all runs: dupes, uids, parents, health, money-caps)")
+		repair := fs.String("repair", "", "Comma-separated repairs: dupes, uids, parents, health, money-caps, jason-strength, make-spendable, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all (all runs: dupes, uids, parents, health, money-caps, jason-strength)")
 		apply := fs.Bool("apply", false, "Commit repairs (default: dry-run preview)")
 		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
 			return code
@@ -293,6 +346,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 			printJSON(stdout, before)
 			return 0
 		}
+		inputSHA, shaErr := checkIfSHA256(t.Display(), raw, ifSHA256)
+		if shaErr != nil {
+			fmt.Fprintln(stderr, "error:", shaErr)
+			return 1
+		}
 		fixed, actions, err := gta6.Repair(raw, []string{*repair})
 		if err != nil {
 			fmt.Fprintln(stderr, "error:", err)
@@ -306,6 +364,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		changed := !bytes.Equal(raw, fixed)
 		res := gta6.RepairResult{
 			File:         t.Display(),
+			InputSHA256:  inputSHA,
 			Requested:    strings.Split(*repair, ","),
 			Actions:      actions,
 			BeforeIssues: len(before.Issues),
@@ -330,7 +389,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintln(stderr, "error:", err)
 				return 1
 			}
+			sum := sha256.Sum256(fixed)
 			res.BackupPath = bak
+			res.SHA256 = hex.EncodeToString(sum[:])
 		}
 		printJSON(stdout, res)
 		return 0
@@ -525,6 +586,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, val)
 			return 0
 		}
+		if ifSHA256 != "" {
+			rawCheck, rErr := jsav.ReadTarget(t)
+			if rErr != nil {
+				fmt.Fprintln(stderr, "error:", rErr)
+				return 1
+			}
+			if _, shaErr := checkIfSHA256(t.Display(), rawCheck, ifSHA256); shaErr != nil {
+				fmt.Fprintln(stderr, "error:", shaErr)
+				return 1
+			}
+		}
 		res, err := jsav.EditBlock(t, *blk, *dotPath, *setVal, *create, *apply)
 		if err != nil {
 			fmt.Fprintln(stderr, "error:", err)
@@ -591,12 +663,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fs := flag.NewFlagSet("money", flag.ContinueOnError)
 		file := fs.String("file", "", "Path to JSAV save or ZIP")
 		ze := fs.String("zip-entry", "", "Optional ZIP entry")
-		lucia := fs.Int64("lucia-cash", -1, "Set Lucia pocket cash (0..20000)")
-		jason := fs.Int64("jason-cash", -1, "Set Jason pocket cash (0..20000)")
-		bank := fs.Int64("bank", -1, "Set checking/bank balance (0..999999999)")
-		savings := fs.Int64("savings", -1, "Set Family Savings (0..2000000)")
-		houseStash := fs.Int64("house-stash", -1, "Set house stash cash box 0xf03af3b9 (0..20000)")
-		rainyDay := fs.Int64("rainy-day", -1, "Set Jason's Rainy Day Fund 0x809f0363 (0..1000000)")
+		luciaStr := fs.String("lucia-cash", "", "Set Lucia pocket cash (0..20000; accepts 20k, $20,000, etc.)")
+		jasonStr := fs.String("jason-cash", "", "Set Jason pocket cash (0..20000; accepts 20k, $20,000, etc.)")
+		bankStr := fs.String("bank", "", "Set checking/bank balance (0..999999999; accepts 20k, 1.5m, $20,000, etc.)")
+		savingsStr := fs.String("savings", "", "Set Family Savings (0..2000000; accepts 2m, $2,000,000, etc.)")
+		houseStashStr := fs.String("house-stash", "", "Set house stash cash box 0xf03af3b9 (0..20000; accepts 20k, etc.)")
+		rainyDayStr := fs.String("rainy-day", "", "Set Jason's Rainy Day Fund 0x809f0363 (0..1000000; accepts 1m, etc.)")
 		clearCheat := fs.Bool("clear-cheat-flag", false, "Clear moneyCheated flag ($0xa3808255 in SimpleVariables) to 0")
 		makeSpendable := fs.Bool("make-spendable", false, "Remove excess extra bank stacks & foreign boxes and fill normal spendable checking boxes (up to $2,000,000)")
 		maxAll := fs.Bool("max", false, "Fill all existing money boxes (including empty checking boxes) to safe caps")
@@ -611,23 +683,60 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		passed := visitedFlags(fs)
 		req := gta6.MoneyEdit{MaxAll: *maxAll, ForceFrozen: *forceFrozen, ClearCheatFlag: *clearCheat, MakeSpendable: *makeSpendable}
+		parseAmtFlag := func(name, val string) (*int64, error) {
+			v, err := gta6.ParseMoneyAmount(val)
+			if err != nil {
+				return nil, fmt.Errorf("--%s: %w", name, err)
+			}
+			return &v, nil
+		}
 		if passed["lucia-cash"] {
-			req.LuciaCash = lucia
+			v, err := parseAmtFlag("lucia-cash", *luciaStr)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			req.LuciaCash = v
 		}
 		if passed["jason-cash"] {
-			req.JasonCash = jason
+			v, err := parseAmtFlag("jason-cash", *jasonStr)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			req.JasonCash = v
 		}
 		if passed["bank"] {
-			req.Bank = bank
+			v, err := parseAmtFlag("bank", *bankStr)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			req.Bank = v
 		}
 		if passed["savings"] {
-			req.FamilySavings = savings
+			v, err := parseAmtFlag("savings", *savingsStr)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			req.FamilySavings = v
 		}
 		if passed["house-stash"] {
-			req.HouseStash = houseStash
+			v, err := parseAmtFlag("house-stash", *houseStashStr)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			req.HouseStash = v
 		}
 		if passed["rainy-day"] {
-			req.RainyDayFund = rainyDay
+			v, err := parseAmtFlag("rainy-day", *rainyDayStr)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			req.RainyDayFund = v
 		}
 		t := jsav.Target{File: *file, ZipEntry: *ze}
 		raw, err := jsav.ReadTarget(t)
@@ -656,6 +765,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		crimProf := fs.Float64("criminal-profile", 0, "Set both Lucia & Jason criminal profile (-100..+10; new game = -25; respects $0x5a5b3473==3 Irredeemable lock; affects story ending)")
 		luProf := fs.Float64("lucia-profile", 0, "Set Lucia criminal profile (-100..+10; respects Irredeemable lock; affects story ending)")
 		jaProf := fs.Float64("jason-profile", 0, "Set Jason criminal profile (-100..+10; respects Irredeemable lock; affects story ending)")
+		specialMeter := fs.Int("special-meter", 0, "[EXPERIMENTAL] Raise Lucia & Jason special meter (slot 24 in $0x749dbb9e, 1..100, raise-only)")
+		skills := fs.Int("skills", 0, "[EXPERIMENTAL] Raise Lucia & Jason skills (slots 9,10,13,14,15,19,20,35 in $0x749dbb9e, 1..99, raise-only)")
+		strength := fs.Int("strength", -1, "[EXPERIMENTAL] Set Strength level in 0x46f14889 + stats (Lucia 0..4, Jason hard-capped 0..3)")
+		cardio := fs.Int("cardio", -1, "[EXPERIMENTAL] Set Cardio level in 0x46f14889 + stats (0..3)")
+		focus := fs.Int("focus", -1, "[EXPERIMENTAL] Set Focus level in 0x46f14889 + stats (0..3)")
+		levelsChar := fs.String("levels-char", "both", "Character(s) for --strength/--cardio/--focus/--levels-max: both, lucia, or jason")
+		levelsMax := fs.Bool("levels-max", false, "[EXPERIMENTAL] Max Strength/Cardio/Focus (Lucia=4/3/3, Jason=3/3/3 hard-capped)")
 		unlockPhone := fs.Bool("unlock-phone-apps", false, "OR phone apps bitfield ($0x13964c2c) with 8111 (unlocks Scooter Bros early)")
 		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
 		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
@@ -693,6 +809,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if passed["jason-profile"] {
 			req.JasonProfile = jaProf
 		}
+		if passed["special-meter"] {
+			req.SpecialMeter = specialMeter
+		}
+		if passed["skills"] {
+			req.Skills = skills
+		}
 		if *relLock != "" {
 			b, err := strconv.ParseBool(*relLock)
 			if err != nil {
@@ -700,6 +822,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			req.RelLocked = &b
+		}
+		lvlReq := gta6.CharacterLevelsEdit{Character: *levelsChar, MaxAll: *levelsMax}
+		if passed["strength"] {
+			lvlReq.Strength = strength
+		}
+		if passed["cardio"] {
+			lvlReq.Cardio = cardio
+		}
+		if passed["focus"] {
+			lvlReq.Focus = focus
 		}
 		t := jsav.Target{File: *file, ZipEntry: *ze}
 		raw, err := jsav.ReadTarget(t)
@@ -711,6 +843,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			fmt.Fprintln(stderr, "error:", err)
 			return 1
+		}
+		if lvlReq.MaxAll || lvlReq.Strength != nil || lvlReq.Cardio != nil || lvlReq.Focus != nil {
+			var lvlActs []string
+			next, lvlActs, err = gta6.EditCharacterLevels(next, lvlReq)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			actions = append(actions, lvlActs...)
 		}
 		return finishMutation(t, raw, next, actions, *apply, stdout, stderr)
 
@@ -939,6 +1080,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		file := fs.String("file", "", "Path to JSAV save or ZIP")
 		ze := fs.String("zip-entry", "", "Optional ZIP entry")
 		list := fs.Bool("list", false, "List all garage vehicles with plates & risk flags")
+		listProps := fs.Bool("list-properties", false, "List all 39 known garages & properties with ownership status")
+		giveProp := fs.String("give-property", "", "Give garage(s)/property by name, 0x hash, or 'all-garages' (safehouses/story/impounds require --allow-experimental)")
+		upgradeIdx := fs.String("upgrade-idx", "", "Install PS5-tested performance upgrades on garage vehicle index(es) (e.g. '0', '0,2', or 'all')")
+		upgradesList := fs.String("upgrades", "turbo,transmission,nitrous", "Comma-separated upgrades for --upgrade-idx: turbo, transmission, nitrous (or all)")
 		listStolen := fs.Bool("list-stolen", false, "List unlisted stolen street vehicles found in block 0x7e56d644 with Keep-it eligibility")
 		keepStolen := fs.String("keep-stolen", "", "[EXPERIMENTAL — Neon Tide v0.6.14 trial] Convert stolen street car(s) into owned garage cars (all, index, 0x record ID, or name; strips trackers, keeps fuel/damage/plate, converts stolen police cars to normal spec keeping police parts)")
 		addCar := fs.String("add-car", "", "Add a vehicle by name, model, or 0x hash (105 offline Starocean101 game templates, PS5-tested normal-spec Police Tempesta/'19 Buffalo, built-in big vehicles, or synced catalog)")
@@ -969,6 +1114,31 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			fmt.Fprintln(stderr, "error:", err)
 			return 1
+		}
+		if *listProps {
+			props, err := gta6.ListProperties(raw)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			printJSON(stdout, map[string]any{"file": t.Display(), "count": len(props), "properties": props})
+			return 0
+		}
+		if *giveProp != "" {
+			next, acts, err := gta6.GiveProperties(raw, *giveProp, *allowExp)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			return finishMutation(t, raw, next, acts, *apply, stdout, stderr)
+		}
+		if *upgradeIdx != "" {
+			next, acts, err := gta6.UpgradeGarageVehicles(raw, *upgradeIdx, []string{*upgradesList})
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			return finishMutation(t, raw, next, acts, *apply, stdout, stderr)
 		}
 		if *listStolen {
 			stolen, err := gta6.ListStolenVehicles(raw)
@@ -1257,6 +1427,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		realStunts := fs.Bool("real-stunts", false, "Complete all 397 stunts (130 stunt jumps incl. 130th 0x60b335d5, 25 base jumps, 242 bridges/knife flights) + county counters")
 		realRobberies := fs.Bool("real-robberies", false, "Complete all 149 writable robberies + 13 likely vaults in Discovery (0x940e954d) + all robbery counters")
 		realRaces := fs.Bool("real-races", false, "[EXPERIMENTAL — requires game-created VC pool 0x84f50707] Complete Hit 'n' Run VC races (10 VC ContentIds) + ScriptContentPersistent (0xc5c89169)")
+		realRacesFull := fs.Bool("real-races-full", false, "Complete the full races line (Save Garage 1.49.0, PS5-tested 4 Dec): all 41 races + 6 groups + uniqueraceswon/30 + 5 racing series unlocks + VC & Mud Club ContentIds")
 		realCollectibles := fs.Bool("real-collectibles", false, "Mark proven collectibles in 0xe4fcc5fa (12 magazines, 480 cards, 34 luxury watches) + counters")
 		realDrones := fs.Bool("real-drones", false, "Complete all 14 Top Fun Drone venues x 3 routes (42 time trials) + 14 venue fee unlocks (Save Garage 1.49.0, PS5-tested)")
 		realHoops := fs.Bool("real-hoops", false, "Score all 100 basketball hoops + 5 county counters + 0xe4fcc5fa (1,5) + shot-stat floor + Eris challenge + county map discovery (Save Garage 1.49.0, PS5-tested)")
@@ -1285,14 +1456,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 		realOpts := gta6.RealCompletionOptions{
 			Stunts:            *realStunts || *realAll,
 			Robberies:         *realRobberies || *realAll,
-			Races:             *realRaces || *realAll,
+			Races:             (*realRaces || *realAll) && !*realRacesFull,
+			RacesFull:         *realRacesFull,
 			SkipMissingVCPool: *realAll && !*realRaces,
 			Collectibles:      *realCollectibles || *realAll,
 			Drones:            *realDrones || *realAll,
 			Hoops:             *realHoops || *realAll,
 			Extras:            *realExtras,
 		}
-		if realOpts.Stunts || realOpts.Robberies || realOpts.Races || realOpts.Collectibles || realOpts.Drones || realOpts.Hoops || realOpts.Extras {
+		if realOpts.Stunts || realOpts.Robberies || realOpts.Races || realOpts.RacesFull || realOpts.Collectibles || realOpts.Drones || realOpts.Hoops || realOpts.Extras {
 			var rActs []string
 			cur, rActs, err = gta6.EditRealCompletion(cur, realOpts)
 			if err != nil {

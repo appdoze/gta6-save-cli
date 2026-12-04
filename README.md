@@ -25,7 +25,7 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 
 # Save Doctor diagnostics + surgical repairs (preview by default, add --apply to write)
 .\bin\gta6lab.exe doctor --file .\SARC0000
-.\bin\gta6lab.exe doctor --file .\SARC0000 --repair parents,health,money-caps --apply
+.\bin\gta6lab.exe doctor --file .\SARC0000 --repair parents,health,money-caps,jason-strength --apply
 .\bin\gta6lab.exe doctor --file .\SARC0000 --repair dupes --apply              # [Experimental] Drop exact duplicate rows & repeated $0xabb1e011 entries (Save Garage 1.49.0)
 .\bin\gta6lab.exe doctor --file .\SARC0000 --repair make-spendable --apply
 .\bin\gta6lab.exe doctor --file .\SARC0000 --repair remove-aircraft --apply
@@ -52,11 +52,14 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 ### Phase 2 — Money, Player, World & Cheats
 ```powershell
 # Note: --bank fills checking boxes/stacks up to their capacity ($2,000,000 across the 4 normal boxes, creating empty checking cash rows when needed)
-.\bin\gta6lab.exe money --file .\SARC0000 --lucia-cash 20000 --jason-cash 20000 --savings 2000000 --bank 1500000 --house-stash 20000 --rainy-day 250000 --clear-cheat-flag --apply
+# Supports shorthand amounts (20k, 1.5m, $20,000) and universal --if-sha256 <digest> write guard on any mutating command!
+.\bin\gta6lab.exe money --file .\SARC0000 --lucia-cash 20k --jason-cash '$20,000' --savings 2m --bank 1.5m --house-stash 20k --rainy-day 250k --clear-cheat-flag --apply
 .\bin\gta6lab.exe money --file .\SARC0000 --max --apply
 # Strip excess/foreign checking stacks (>100 stacks can lock spending in-game) and refill the 4 normal boxes to $2,000,000
 .\bin\gta6lab.exe money --file .\SARC0000 --make-spendable --apply
 .\bin\gta6lab.exe player --file .\SARC0000 --active jason --health 250 --armour 150 --relationship 100 --rel-locked false --lucia-profile 0.25 --jason-profile 0.25 --unlock-phone-apps --apply
+# [Experimental] Character stats: special meter (slot 24, 1..100), skills (8 slots, 1..99), strength/cardio/focus (Jason strength hard-capped at stored 3!):
+.\bin\gta6lab.exe player --file .\SARC0000 --special-meter 100 --skills 99 --levels-max --apply
 .\bin\gta6lab.exe world --file .\SARC0000 --time 18:30:00 --date 2026-12-02 --reveal-map --apply
 # Leave 1 unvisited named region unrevealed/unvisited for the map-explore trophy (built-in 889 regions + 52 Region visited stats):
 .\bin\gta6lab.exe world --file .\SARC0000 --reveal-map --leave-region auto --apply
@@ -73,6 +76,9 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 ### Phase 4 — Garage, Add/Import Vehicle, Custom Plates & Subsystem Transplant
 ```powershell
 .\bin\gta6lab.exe garage --file .\SARC0000 --list
+.\bin\gta6lab.exe garage --file .\SARC0000 --list-properties
+.\bin\gta6lab.exe garage --file .\SARC0000 --give-property "Mitchel Auto Center" --apply    # Give garages/properties (or 'all-garages'; safehouses/impounds need --allow-experimental)
+.\bin\gta6lab.exe garage --file .\SARC0000 --upgrade-idx all --upgrades turbo,transmission,nitrous --apply   # PS5-tested performance upgrades for parked garage cars
 .\bin\gta6lab.exe garage --file .\SARC0000 --add-big all --apply              # PS5-tested Rhino Tank, Brigade, '20 Marshall (call via ScooterBrothers)
 .\bin\gta6lab.exe garage --file .\SARC0000 --list-stolen
 .\bin\gta6lab.exe garage --file .\SARC0000 --keep-stolen all --apply          # [Experimental] Neon Tide v0.6.14 Keep-it for stolen street cars
@@ -103,6 +109,8 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 # Real 100% completion edits (persists across saves! Save Garage 1.49.0 sync: 130th stunt jump 0x60b335d5 + all 397 stunts, 149 robberies + 13 vaults, Hit 'n' Run VC 10 ContentIds, proven collectibles, 42 Top Fun drone routes + 14 fee unlocks, 100 basketball hoops + shot floor + Eris challenge + county map discovery)
 .\bin\gta6lab.exe complete --file .\SARC0000 --real-all --apply
 .\bin\gta6lab.exe complete --file .\SARC0000 --real-stunts --real-robberies --real-races --real-collectibles --real-drones --real-hoops --apply
+# PS5-tested full races line (all 41 races + 6 groups + uniqueraceswon/30 + 5 racing series unlocks + VC & Mud Club ContentIds):
+.\bin\gta6lab.exe complete --file .\SARC0000 --real-races-full --apply
 # Deep completion extras: all 32 verified activity menu unlocks, Hoop/Ahol map discovery, [EXPERIMENTAL] Ahol 112 + 99 gold doubloons + 303 meteorites, [EXPERIMENTAL] Jason's house repairs (0xbb410330):
 .\bin\gta6lab.exe complete --file .\SARC0000 --unlock-activities --complete-discovery --apply
 .\bin\gta6lab.exe complete --file .\SARC0000 --real-extras --house-repairs --apply

@@ -27,12 +27,14 @@ type DoctorReport struct {
 // RepairResult summarizes repairs previewed or applied by Save Doctor.
 type RepairResult struct {
 	File         string       `json:"file"`
+	InputSHA256  string       `json:"input_sha256,omitempty"`
 	Requested    []string     `json:"requested"`
 	Actions      []string     `json:"actions"`
 	BeforeIssues int          `json:"before_issues"`
 	AfterIssues  int          `json:"after_issues"`
 	Applied      bool         `json:"applied"`
 	BackupPath   string       `json:"backup_path,omitempty"`
+	SHA256       string       `json:"sha256,omitempty"`
 	AfterReport  DoctorReport `json:"after_doctor"`
 }
 
@@ -197,6 +199,16 @@ func RunDoctorParsed(c *jsav.Container) DoctorReport {
 		}
 	}
 
+	// Check ScriptCharacterPhysique (0x46f14889) for Jason strength > 3 (PS5 gym lock bug, Save Garage levels.py)
+	if stuck, detail := CheckJasonStrength(c); stuck {
+		rep.Issues = append(rep.Issues, DoctorIssue{
+			ID:         "jason_strength_over_3",
+			Severity:   "error",
+			Message:    detail,
+			Repairable: "jason-strength",
+		})
+	}
+
 	return rep
 }
 
@@ -207,6 +219,7 @@ var validRepairNames = map[string]bool{
 	"dupes":               true,
 	"health":              true,
 	"money-caps":          true,
+	"jason-strength":      true,
 	"make-spendable":      true,
 	"remove-aircraft":     true,
 	"clear-cheat-flag":    true,
@@ -226,13 +239,13 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 				continue
 			}
 			if !validRepairNames[t] {
-				return nil, nil, fmt.Errorf("unknown repair %q (valid: uids, parents, dupes, health, money-caps, make-spendable, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all)", t)
+				return nil, nil, fmt.Errorf("unknown repair %q (valid: uids, parents, dupes, health, money-caps, jason-strength, make-spendable, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all)", t)
 			}
 			want[t] = true
 		}
 	}
 	if len(want) == 0 {
-		return nil, nil, fmt.Errorf("no repair specified (valid: uids, parents, dupes, health, money-caps, make-spendable, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all)")
+		return nil, nil, fmt.Errorf("no repair specified (valid: uids, parents, dupes, health, money-caps, jason-strength, make-spendable, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all)")
 	}
 	if want["all"] {
 		want["dupes"] = true
@@ -240,6 +253,7 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 		want["parents"] = true
 		want["health"] = true
 		want["money-caps"] = true
+		want["jason-strength"] = true
 	}
 
 	cur := raw
@@ -411,6 +425,16 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 	// 1c. R3: Move excess bank stacks back into normal spendable checking boxes
 	if want["make-spendable"] {
 		next, acts, err := EditMoney(cur, MoneyEdit{MakeSpendable: true})
+		if err != nil {
+			return nil, nil, err
+		}
+		cur = next
+		actions = append(actions, acts...)
+	}
+
+	// 1d. U7: Repair Jason strength > 3 (PS5 gym lock bug) back to consistent level 3 / progress 12
+	if want["jason-strength"] {
+		next, acts, err := RepairJasonStrength(cur)
 		if err != nil {
 			return nil, nil, err
 		}

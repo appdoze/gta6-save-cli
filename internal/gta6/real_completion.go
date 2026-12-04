@@ -22,6 +22,7 @@ type RealCompletionOptions struct {
 	Stunts            bool // All 130 stunt jumps (incl. 130th 0x60b335d5), 25 base jumps, 242 bridges/knife flights + county counters
 	Robberies         bool // All 149 writable robbery locations + 13 likely vault banks in Discovery 0x940e954d + all robbery counters
 	Races             bool // All 9 Hit 'n' Run VC races + ContentPools 0xba7a26ca (10 VC ContentIds) + ScriptContentPersistent 0xc5c89169
+	RacesFull         bool // Full races line (Save Garage 1.49.0, PS5-tested 4 Dec): all 41 races + 6 race groups + uniqueraceswon/30 + 5 racing series unlocks + VC & Mud Club ContentIds
 	SkipMissingVCPool bool // When true (used by --real-all without explicit --real-races), skip races with a note if VC pool 0x84f50707 is absent
 	Collectibles      bool // Proven collectibles in 0xe4fcc5fa: 12 magazines, 480 collectible cards, 34 luxury watches + counters
 	Drones            bool // All 14 Top Fun Drone venues x 3 routes = 42 routes + 14 venue fee unlock bits (Save Garage 1.49.0, PS5-tested)
@@ -991,6 +992,280 @@ func applyRealRaces(c *jsav.Container, st *statsEditor, skipMissingPool bool) (m
 	return repl, []string{fmt.Sprintf("real races (Hit 'n' Run VC): newly won %d/9 VC races, ContentPools +%d VC entries (10 ContentIds), ScriptContentPersistent +%d/%d updated (Front & Rear Underglow)", newWon, poolAdded, bestAdded, bestUpdated)}, nil
 }
 
+// applyRealRacesFull writes the complete PS5-tested Save Garage 1.49.0 races 'full' line
+// (engine/activities2.py:675-706, 976-995):
+//   - All 41 individual race stats (raceswon=1, racesplayed+=1)
+//   - All 6 race groups (vcgroup, thrillbillymudclubgroup, gellhornracewaygroup,
+//     hamletboonespeedwaygroup, ambrosiagroup, lcgroup)
+//   - Recounts uniqueraceswon/story000 and sets totalprogressmade.uniqueraceswon (x/30)
+//   - Writes BOTH 10 VC ContentIds (0x84f50707) AND 1 Mud Club ContentId (0x9ec1083f)
+//     into ContentPools 0xba7a26ca (for each pool present in the save) + ScriptContentPersistent
+//   - Sets the 5 unlock_racing_* bits (state |= 2) in 0x6df5d2cf / 0x7f587594.
+func applyRealRacesFull(c *jsav.Container, st *statsEditor, existingRepl map[uint32][]byte) ([]string, error) {
+	// 1. All 41 individual races
+	newRows := int64(0)
+	for _, r := range allRaceHashes {
+		if cur, ok := st.getInt("raceswon", r, nil); ok && cur == 0 {
+			st.setInt("raceswon", r, nil, 1)
+			st.addInt("racesplayed", r, nil, 1)
+			newRows++
+		}
+	}
+	// 2. All 6 race groups
+	groupsUpdated := 0
+	for _, g := range allRaceGroups {
+		curWon, ok := st.getInt("uniqueraceswon", g.Key, nil)
+		if !ok {
+			continue
+		}
+		k := g.Size - curWon
+		if k <= 0 {
+			continue
+		}
+		st.setInt("uniqueraceswon", g.Key, nil, g.Size)
+		st.raiseToInt("uniqueracesplayed", g.Key, nil, g.Size)
+		for _, base := range []string{"raceswon", "racesplayed", "racescompleted", "firstplacereached"} {
+			st.addInt(base, g.Key, nil, k)
+		}
+		groupsUpdated++
+	}
+	// 3. Recount uniqueraceswon/story000 and percent (total=30)
+	wonTotal := int64(0)
+	for _, r := range allRaceHashes {
+		if cur, ok := st.getInt("raceswon", r, nil); ok && cur > 0 {
+			wonTotal++
+		}
+	}
+	st.raiseToInt("uniqueraceswon", uint32(0), nil, wonTotal)
+	cnt, _ := st.getInt("uniqueraceswon", uint32(0), nil)
+	st.setFloat("totalprogressmade", "uniqueraceswon", nil, pct32(cnt, 30))
+
+	// 4. ContentPools (0xba7a26ca): VC pool (0x84f50707) + Mud Club pool (0x9ec1083f) when present
+	vcFinished := joaat.Hash("finished")
+	vcFirst := joaat.Hash("first")
+	vcSecond := joaat.Hash("second")
+	vcThird := joaat.Hash("third")
+	poolAdded := 0
+	if poolBytes, hasPool := c.BlockBytes(BlockContentPools); hasPool {
+		if override, ok := existingRepl[BlockContentPools]; ok {
+			poolBytes = override
+		}
+		poolBody, errDec := decodeRawJSONMap(poolBytes)
+		if errDec == nil && poolBody != nil {
+			// Unwrap Code/Script wrapper if present
+			pEnt, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockContentPools))
+			inner := jsav.UnwrapBlock(poolBody)
+			states, _ := inner["$0x86ed7191"].([]any)
+			type pair struct {
+				cid int64
+				u   uint32
+			}
+			nextPool := poolBytes
+			poolChanged := false
+			appendPool := func(poolIdx int, contentIDs []int64) error {
+				sm, ok := states[poolIdx].(map[string]any)
+				if !ok {
+					return nil
+				}
+				arr, okArr := sm["$0xee18971a"].([]any)
+				if !okArr {
+					return nil
+				}
+				have := make(map[pair]bool, len(arr))
+				for _, el := range arr {
+					em, ok := el.(map[string]any)
+					if !ok {
+						continue
+					}
+					cid, okC := asInt64(em["$0x7ba4461c"])
+					um, _ := em["$0x98bab591"].(map[string]any)
+					ds, _ := um["$data"].(string)
+					uh, errH := joaat.ParseHash(ds)
+					if okC && errH == nil {
+						have[pair{cid, uh}] = true
+					}
+				}
+				var newElems []string
+				for _, cid := range contentIDs {
+					for _, u := range []uint32{vcFinished, vcFirst, vcSecond, vcThird} {
+						if !have[pair{cid, u}] {
+							newElems = append(newElems, fmt.Sprintf(`{"$0x7ba4461c":%d,"$0x98bab591":{"$data":"0x%08x"}}`, cid, u))
+						}
+					}
+				}
+				if len(newElems) == 0 {
+					return nil
+				}
+				arrPath := jsav.ExpandBlockPath(pEnt, nextPool, fmt.Sprintf("$0x86ed7191.%d.$0xee18971a", poolIdx))
+				curArr, err := jsav.GetJSONPath(nextPool, arrPath)
+				if err != nil {
+					return fmt.Errorf("read ContentPools[%d]: %w", poolIdx, err)
+				}
+				trimmed := strings.TrimSpace(curArr)
+				sep := ","
+				if strings.TrimSpace(trimmed[1:len(trimmed)-1]) == "" {
+					sep = ""
+				}
+				joined := trimmed[:len(trimmed)-1] + sep + strings.Join(newElems, ",") + "]"
+				var errEd error
+				nextPool, _, _, errEd = jsav.EditJSONPath(nextPool, arrPath, joined, false)
+				if errEd != nil {
+					return fmt.Errorf("update ContentPools[%d]: %w", poolIdx, errEd)
+				}
+				poolAdded += len(newElems)
+				poolChanged = true
+				return nil
+			}
+			for i, rawSt := range states {
+				sm, ok := rawSt.(map[string]any)
+				if !ok {
+					continue
+				}
+				k, _ := sm["$key"].(string)
+				if strings.EqualFold(k, "0x84f50707") {
+					if err := appendPool(i, hitNRunVCContentIDs); err != nil {
+						return nil, err
+					}
+				} else if strings.EqualFold(k, fmt.Sprintf("0x%08x", mudClubPoolID)) {
+					if err := appendPool(i, mudClubContentIDs); err != nil {
+						return nil, err
+					}
+				}
+			}
+			if poolChanged {
+				existingRepl[BlockContentPools] = nextPool
+			}
+		}
+	}
+
+	// 5. ScriptContentPersistent (0xc5c89169) VC best entries
+	bestAdded, bestUpdated := 0, 0
+	if spBytes, ok := c.BlockBytes(BlockScriptPersistent); ok {
+		if override, okO := existingRepl[BlockScriptPersistent]; okO {
+			spBytes = override
+		}
+		spEnt, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockScriptPersistent))
+		if spRawMap, errDec := decodeRawJSONMap(spBytes); errDec == nil && spRawMap != nil {
+			spBody := jsav.UnwrapBlock(spRawMap)
+			wrap, _ := spBody["$0x45a134ec"].(map[string]any)
+			arr, _ := wrap["$0x0924889d"].([]any)
+			bestSet := make(map[uint32]bool, len(hitNRunVCBestKeys))
+			for _, k := range hitNRunVCBestKeys {
+				bestSet[k] = true
+			}
+			found := make(map[uint32]bool)
+			var lowerIdxs []int
+			for i, el := range arr {
+				em, ok := el.(map[string]any)
+				if !ok {
+					continue
+				}
+				km, _ := em["$0x6098a50e"].(map[string]any)
+				ds, _ := km["$data"].(string)
+				kh, errH := joaat.ParseHash(ds)
+				if errH != nil || !bestSet[kh] {
+					continue
+				}
+				found[kh] = true
+				if v, okV := asUint32(em["$0xf4e53011"]); okV && (v == vcFinished || v == vcSecond || v == vcThird) {
+					lowerIdxs = append(lowerIdxs, i)
+				}
+			}
+			var newBest []string
+			for _, k := range hitNRunVCBestKeys {
+				if !found[k] {
+					newBest = append(newBest, fmt.Sprintf(`{"$0x6098a50e":{"$data":"0x%08x"},"$0xf4e53011":%d}`, k, vcFirst))
+				}
+			}
+			if len(lowerIdxs) > 0 || len(newBest) > 0 {
+				arrPath := jsav.ExpandBlockPath(spEnt, spBytes, "$0x45a134ec.$0x0924889d")
+				nextSP := spBytes
+				for _, idx := range lowerIdxs {
+					p := fmt.Sprintf("%s.%d.$0xf4e53011", arrPath, idx)
+					var err error
+					nextSP, _, _, err = jsav.EditJSONPath(nextSP, p, strconv.FormatUint(uint64(vcFirst), 10), false)
+					if err != nil {
+						return nil, fmt.Errorf("raise ScriptContentPersistent[%d]: %w", idx, err)
+					}
+					bestUpdated++
+				}
+				if len(newBest) > 0 {
+					curArr, err := jsav.GetJSONPath(nextSP, arrPath)
+					if err != nil {
+						return nil, fmt.Errorf("read ScriptContentPersistent array: %w", err)
+					}
+					trimmed := strings.TrimSpace(curArr)
+					sep := ","
+					if strings.TrimSpace(trimmed[1:len(trimmed)-1]) == "" {
+						sep = ""
+					}
+					joined := trimmed[:len(trimmed)-1] + sep + strings.Join(newBest, ",") + "]"
+					nextSP, _, _, err = jsav.EditJSONPath(nextSP, arrPath, joined, false)
+					if err != nil {
+						return nil, fmt.Errorf("append ScriptContentPersistent entries: %w", err)
+					}
+					bestAdded = len(newBest)
+				}
+				existingRepl[BlockScriptPersistent] = nextSP
+			}
+		}
+	}
+
+	// 6. Raise the 5 unlock_racing_* bits (state |= 2) in 0x6df5d2cf / 0x7f587594
+	seriesUnlocked, err := raiseUnlockListBitsInRepl(c, existingRepl, raceSeriesUnlockNames, 2)
+	if err != nil {
+		return nil, err
+	}
+
+	return []string{fmt.Sprintf("real races (full line, PS5-tested): +%d/41 races won, %d/6 groups raised, uniqueraceswon=%d (%.2f%% of 30), ContentPools +%d entries (VC+MudClub), ScriptContentPersistent +%d/%d, +%d racing series unlock(s)", newRows, groupsUpdated, cnt, pct32(cnt, 30), poolAdded, bestAdded, bestUpdated, seriesUnlocked)}, nil
+}
+
+func raiseUnlockListBitsInRepl(c *jsav.Container, repl map[uint32][]byte, names []string, mask int64) (int, error) {
+	want := make(map[uint32]bool, len(names))
+	for _, name := range names {
+		want[joaat.Hash(name)] = true
+	}
+	raised := 0
+	for _, blkH := range []uint32{BlockUnlockList0, BlockToolsUnlock} {
+		uBytes, okB := repl[blkH]
+		if !okB {
+			uBytes, okB = c.BlockBytes(blkH)
+			if !okB {
+				continue
+			}
+		}
+		uEnt, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", blkH))
+		rawMap, err := decodeRawJSONMap(uBytes)
+		if err != nil || rawMap == nil {
+			continue
+		}
+		ubody := jsav.UnwrapBlock(rawMap)
+		hashes := extractUint32Data(ubody["$0xc17a88eb"])
+		states := extractInt64Data(ubody["$0xd681b464"])
+		n := len(hashes)
+		if len(states) < n {
+			n = len(states)
+		}
+		changed := false
+		for i := 0; i < n; i++ {
+			if want[hashes[i]] && (states[i]&mask) != mask {
+				states[i] |= mask
+				changed = true
+				raised++
+			}
+		}
+		if changed {
+			p := jsav.ExpandBlockPath(uEnt, uBytes, "$0xd681b464.$data")
+			newU, _, _, eErr := jsav.EditJSONPath(uBytes, p, formatInt64ArrayJSON(states), false)
+			if eErr != nil {
+				return 0, fmt.Errorf("update unlock list 0x%08x: %w", blkH, eErr)
+			}
+			repl[blkH] = newU
+		}
+	}
+	return raised, nil
+}
+
 // readSaveTimestampSec reads the save's real Unix timestamp from ScriptInitialSpawn
 // (0xec2a7ce9 -> $0x45a134ec.$0xdee94c27.$0xebeb1c7f), falling back to 1 if absent.
 func readSaveTimestampSec(c *jsav.Container) int64 {
@@ -1208,7 +1483,7 @@ func applyRealCollectibles(c *jsav.Container, st *statsEditor) ([]byte, bool, []
 // totalprogressmade.droneracesroutescompleted, and sets bit 2 (state |= 2) on all 14
 // drone venue fee unlock entries in 0x6df5d2cf / 0x7f587594 (Save Garage 1.49.0
 // engine/activities2.py:1025-1045, 1064-1100; PS5-tested).
-func applyRealDrones(c *jsav.Container, st *statsEditor) (map[uint32][]byte, []string, error) {
+func applyRealDrones(c *jsav.Container, st *statsEditor, existingRepl map[uint32][]byte) ([]string, error) {
 	routes := []string{"routea", "routeb", "routec"}
 	newVenues := 0
 	newRoutes := 0
@@ -1244,7 +1519,7 @@ func applyRealDrones(c *jsav.Container, st *statsEditor) (map[uint32][]byte, []s
 		}
 	}
 	if totalDone == 0 {
-		return nil, nil, fmt.Errorf("no Top Fun Drone completionstate rows found in stats block")
+		return nil, fmt.Errorf("no Top Fun Drone completionstate rows found in stats block")
 	}
 	st.raiseToInt("droneracesfound", uint32(0), nil, venuesFound)
 	st.raiseToInt("droneracesroutescompleted", uint32(0), nil, totalDone)
@@ -1252,44 +1527,12 @@ func applyRealDrones(c *jsav.Container, st *statsEditor) (map[uint32][]byte, []s
 	st.setFloat("totalprogressmade", "droneracesroutescompleted", nil, pct32(cnt, 42))
 
 	// Raise all 14 venue fee unlock entries (state |= 2) in 0x6df5d2cf / 0x7f587594
-	wantUnlocks := make(map[uint32]bool, len(droneFeeUnlockNames))
-	for _, name := range droneFeeUnlockNames {
-		wantUnlocks[joaat.Hash(name)] = true
-	}
-	repl := make(map[uint32][]byte)
-	feesUnlocked := 0
-	for _, blkH := range []uint32{BlockUnlockList0, BlockToolsUnlock} {
-		ubody, okU, uErr := c.DecodeBlock(blkH)
-		if uErr != nil || !okU || ubody == nil {
-			continue
-		}
-		hashes := extractUint32Data(ubody["$0xc17a88eb"])
-		states := extractInt64Data(ubody["$0xd681b464"])
-		n := len(hashes)
-		if len(states) < n {
-			n = len(states)
-		}
-		changed := false
-		for i := 0; i < n; i++ {
-			if wantUnlocks[hashes[i]] && (states[i]&2) == 0 {
-				states[i] |= 2
-				changed = true
-				feesUnlocked++
-			}
-		}
-		if changed {
-			uBytes, _ := c.BlockBytes(blkH)
-			uEnt, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", blkH))
-			p := jsav.ExpandBlockPath(uEnt, uBytes, "$0xd681b464.$data")
-			newU, _, _, eErr := jsav.EditJSONPath(uBytes, p, formatInt64ArrayJSON(states), false)
-			if eErr != nil {
-				return nil, nil, fmt.Errorf("unlock drone fees in 0x%08x: %w", blkH, eErr)
-			}
-			repl[blkH] = newU
-		}
+	feesUnlocked, err := raiseUnlockListBitsInRepl(c, existingRepl, droneFeeUnlockNames, 2)
+	if err != nil {
+		return nil, err
 	}
 
-	return repl, []string{fmt.Sprintf("real drones (Top Fun): +%d routes (+%d venues), total=%d/42 (%.2f%%), +%d venue fee unlock(s) set", newRoutes, newVenues, cnt, pct32(cnt, 42), feesUnlocked)}, nil
+	return []string{fmt.Sprintf("real drones (Top Fun): +%d routes (+%d venues), total=%d/42 (%.2f%%), +%d venue fee unlock(s) set", newRoutes, newVenues, cnt, pct32(cnt, 42), feesUnlocked)}, nil
 }
 
 // applyRealHoops completes all 100 basketball hoops (hoopfound/hoopscored + all-locations &
@@ -1474,7 +1717,7 @@ func applyRealHoops(c *jsav.Container, st *statsEditor, colBytesOverride []byte)
 // the overall 100% completion float in exact game float32 screen order so the game persists
 // the progress on next save.
 func EditRealCompletion(raw []byte, opts RealCompletionOptions) ([]byte, []string, error) {
-	if !opts.Stunts && !opts.Robberies && !opts.Races && !opts.Collectibles && !opts.Drones && !opts.Hoops && !opts.Extras {
+	if !opts.Stunts && !opts.Robberies && !opts.Races && !opts.RacesFull && !opts.Collectibles && !opts.Drones && !opts.Hoops && !opts.Extras {
 		return nil, nil, fmt.Errorf("no real completion option selected")
 	}
 	c, err := jsav.Parse(raw)
@@ -1505,7 +1748,13 @@ func EditRealCompletion(raw []byte, opts RealCompletionOptions) ([]byte, []strin
 		}
 		actions = append(actions, acts...)
 	}
-	if opts.Races {
+	if opts.RacesFull {
+		acts, err := applyRealRacesFull(c, st, replacements)
+		if err != nil {
+			return nil, nil, err
+		}
+		actions = append(actions, acts...)
+	} else if opts.Races {
 		raceRepl, acts, err := applyRealRaces(c, st, opts.SkipMissingVCPool)
 		if err != nil {
 			return nil, nil, err
@@ -1526,12 +1775,9 @@ func EditRealCompletion(raw []byte, opts RealCompletionOptions) ([]byte, []strin
 		actions = append(actions, acts...)
 	}
 	if opts.Drones {
-		droneRepl, acts, err := applyRealDrones(c, st)
+		acts, err := applyRealDrones(c, st, replacements)
 		if err != nil {
 			return nil, nil, err
-		}
-		for k, v := range droneRepl {
-			replacements[k] = v
 		}
 		actions = append(actions, acts...)
 	}

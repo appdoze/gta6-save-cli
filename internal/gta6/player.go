@@ -28,6 +28,8 @@ type PlayerEdit struct {
 	RelLocked       *bool
 	LuciaProfile    *float64 // -100..+10 (real saves & Astra XO; Save Garage uses -100..0.25; $0x22a87829.$0xdad204f6 -> $0x177caa16)
 	JasonProfile    *float64 // -100..+10 (real saves & Astra XO; Save Garage uses -100..0.25; $0x22a87829.$0xdad204f6 -> $0x177caa16)
+	SpecialMeter    *int     // [EXPERIMENTAL] 1..100, raise-only: slot 24 in $0x749dbb9e for Lucia & Jason (Save Garage player.py)
+	Skills          *int     // [EXPERIMENTAL] 1..99, raise-only: slots 9,10,13,14,15,19,20,35 in $0x749dbb9e for Lucia & Jason (Save Garage player.py)
 	UnlockPhoneApps bool     // ORs phone apps bitfield ($0x13964c2c in 0x96f1a1c3) with 8111 (unlocks Scooter Bros early)
 }
 
@@ -102,8 +104,8 @@ func EditPlayer(raw []byte, req PlayerEdit) ([]byte, []string, error) {
 		replacements[BlockActivePed] = cur
 	}
 
-	// 2. PlayerCharacter block (0x22a87829): relationship & criminal profile
-	if req.Relationship != nil || req.RelLevel != nil || req.RelLocked != nil || req.LuciaProfile != nil || req.JasonProfile != nil {
+	// 2. PlayerCharacter block (0x22a87829): relationship, criminal profile, special meter & skills
+	if req.Relationship != nil || req.RelLevel != nil || req.RelLocked != nil || req.LuciaProfile != nil || req.JasonProfile != nil || req.SpecialMeter != nil || req.Skills != nil {
 		blkBytes, ok := c.BlockBytes(BlockPlayer)
 		if !ok {
 			return nil, nil, fmt.Errorf("player/relationship block 0x22a87829 missing")
@@ -151,8 +153,15 @@ func EditPlayer(raw []byte, req PlayerEdit) ([]byte, []string, error) {
 			}
 			actions = append(actions, fmt.Sprintf("relationship locked -> %t", *req.RelLocked))
 		}
-		// Criminal profile editing (Save Garage engine/player.py:6-7, 125, 169-209, 675-678, 707-712)
-		if req.LuciaProfile != nil || req.JasonProfile != nil {
+		// Criminal profile, special meter (slot 24), and skills (slots 9,10,13,14,15,19,20,35)
+		// (Save Garage 1.49.0 engine/player.py:6-19, 116-125, 681-712)
+		if req.LuciaProfile != nil || req.JasonProfile != nil || req.SpecialMeter != nil || req.Skills != nil {
+			if req.SpecialMeter != nil && (*req.SpecialMeter < 1 || *req.SpecialMeter > 100) {
+				return nil, nil, fmt.Errorf("special meter %d out of range 1..100", *req.SpecialMeter)
+			}
+			if req.Skills != nil && (*req.Skills < 1 || *req.Skills > 99) {
+				return nil, nil, fmt.Errorf("skills %d out of range 1..99", *req.Skills)
+			}
 			pBody, okP, pErr := c.DecodeBlock(BlockPlayer)
 			if pErr != nil || !okP || pBody == nil {
 				return nil, nil, fmt.Errorf("player block 0x22a87829 unreadable")
@@ -185,6 +194,63 @@ func EditPlayer(raw []byte, req PlayerEdit) ([]byte, []string, error) {
 					return nil, nil, fmt.Errorf("duplicate attributeSet entry for %s in 0x22a87829 (attributes_layout)", who)
 				}
 				idxByChar[who] = idx
+			}
+			// Raise-only special meter (slot 24) & skills (slots 9,10,13,14,15,19,20,35)
+			if req.SpecialMeter != nil || req.Skills != nil {
+				skillSlots := []int{9, 10, 13, 14, 15, 19, 20, 35}
+				for _, ch := range []struct{ key, label string }{{"lucia", "Lucia"}, {"jason", "Jason"}} {
+					idx, found := idxByChar[ch.key]
+					if !found {
+						return nil, nil, fmt.Errorf("attributeSet entry for %s missing from 0x22a87829 (attributes_layout)", ch.label)
+					}
+					sm := attrSets[idx].(map[string]any)
+					attrsNode := sm["$0x749dbb9e"]
+					vals := extractInt64Data(attrsNode)
+					if len(vals) != 37 {
+						return nil, nil, fmt.Errorf("%s attributes $0x749dbb9e length %d != 37 (attributes_layout)", ch.label, len(vals))
+					}
+					dirty := make(map[int]string)
+					meterRaised := false
+					oldMeter := vals[24]
+					if req.SpecialMeter != nil && int64(*req.SpecialMeter) > vals[24] {
+						dirty[24] = fmt.Sprintf("%d", *req.SpecialMeter)
+						meterRaised = true
+					}
+					skillsRaised := 0
+					if req.Skills != nil {
+						for _, slot := range skillSlots {
+							if int64(*req.Skills) > vals[slot] {
+								dirty[slot] = fmt.Sprintf("%d", *req.Skills)
+								skillsRaised++
+							}
+						}
+					}
+					if len(dirty) > 0 {
+						rel := fmt.Sprintf("$0xdad204f6.%d.$0x749dbb9e", idx)
+						if _, isMap := attrsNode.(map[string]any); isMap {
+							rel += ".$data"
+						}
+						ap := jsav.ExpandBlockPath(ent, cur, rel)
+						origArr, err := jsav.GetJSONPath(cur, ap)
+						if err != nil {
+							return nil, nil, fmt.Errorf("read %s attributes: %w", ch.label, err)
+						}
+						spliced, err := spliceJSONArrayTokens(origArr, dirty)
+						if err != nil {
+							return nil, nil, fmt.Errorf("splice %s attributes: %w", ch.label, err)
+						}
+						cur, _, _, err = jsav.EditJSONPath(cur, ap, spliced, false)
+						if err != nil {
+							return nil, nil, fmt.Errorf("edit %s attributes: %w", ch.label, err)
+						}
+						if meterRaised {
+							actions = append(actions, fmt.Sprintf("%s special meter (slot 24): %d -> %d [experimental]", ch.label, oldMeter, *req.SpecialMeter))
+						}
+						if skillsRaised > 0 {
+							actions = append(actions, fmt.Sprintf("%s skills (%d/8 slots raised -> %d) [experimental]", ch.label, skillsRaised, *req.Skills))
+						}
+					}
+				}
 			}
 			type profReq struct {
 				key   string

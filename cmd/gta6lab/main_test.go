@@ -143,11 +143,11 @@ func TestG13_BadValuesAndNoOpNeverReportAppliedOrBackup(t *testing.T) {
 	}
 }
 
-// TestG22_VersionAndHelpUpToDate verifies Bug G22 and v1.7.0 flags.
+// TestG22_VersionAndHelpUpToDate verifies Bug G22 and v1.8.0 flags.
 func TestG22_VersionAndHelpUpToDate(t *testing.T) {
 	code, out, errStr := runCLI("--version")
-	if code != 0 || !strings.Contains(out, "1.7.0") {
-		t.Fatalf("G22 regression: expected version 1.7.0, got code=%d out=%q err=%q", code, out, errStr)
+	if code != 0 || !strings.Contains(out, "1.8.0") {
+		t.Fatalf("G22 regression: expected version 1.8.0, got code=%d out=%q err=%q", code, out, errStr)
 	}
 	code, help, errStr := runCLI("--help")
 	if code != 0 {
@@ -156,12 +156,14 @@ func TestG22_VersionAndHelpUpToDate(t *testing.T) {
 	for _, fl := range []string{
 		"--house-stash", "--rainy-day", "--clear-cheat-flag", "--unlock-phone-apps",
 		"--criminal-profile", "--lucia-profile", "--jason-profile",
+		"--special-meter", "--skills", "--strength", "--cardio", "--focus", "--levels-max",
 		"--allow-before-ending", "--reset-vest", "--strip-outfit-hiders", "--unlock-state15",
 		"--make-spendable", "--unlock-tracker-removal", "--strip-trackers",
 		"--add-big", "--list-stolen", "--keep-stolen", "--police", "--police-marking",
-		"--real-stunts", "--real-robberies", "--real-races", "--real-collectibles", "--real-drones", "--real-hoops", "--real-all",
+		"--upgrade-idx", "--upgrades", "--list-properties", "--give-property",
+		"--real-stunts", "--real-robberies", "--real-races", "--real-races-full", "--real-collectibles", "--real-drones", "--real-hoops", "--real-all",
 		"--real-extras", "--unlock-activities", "--complete-discovery", "--house-repairs",
-		"--leave-region", "dupes", "--out-manual", "asav-convert",
+		"--leave-region", "dupes", "jason-strength", "--if-sha256", "--out-manual", "asav-convert",
 	} {
 		if !strings.Contains(help, fl) {
 			t.Fatalf("G22 regression: --help missing flag %s", fl)
@@ -169,6 +171,54 @@ func TestG22_VersionAndHelpUpToDate(t *testing.T) {
 	}
 	if !strings.Contains(help, "--leave-region <name|auto> (experimental)") {
 		t.Fatalf("W3 regression: --help missing experimental label on --leave-region")
+	}
+}
+
+// TestU6_MoneyShorthandAndIfSHA256Guard verifies U6 CLI money shorthand parsing
+// ("20k", "1.5m", "$20,000") and universal --if-sha256 concurrency guard.
+func TestU6_MoneyShorthandAndIfSHA256Guard(t *testing.T) {
+	tmp := t.TempDir()
+	savePath := filepath.Join(tmp, "SARC0000")
+	if err := os.WriteFile(savePath, makeCLISave(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Dry-run with shorthand amounts returns input_sha256
+	code, out, errStr := runCLI("money", "--file", savePath, "--lucia-cash", "20k", "--bank", "$1.5m")
+	if code != 0 {
+		t.Fatalf("money shorthand dry-run failed: code=%d err=%s", code, errStr)
+	}
+	var rep applyReport
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("parse dry-run report: %v\n%s", err, out)
+	}
+	if len(rep.InputSHA256) != 64 {
+		t.Fatalf("expected 64-hex input_sha256 in dry-run, got %q", rep.InputSHA256)
+	}
+	if rep.Applied || !rep.Changed {
+		t.Fatalf("expected changed=true applied=false in dry-run, got %+v", rep)
+	}
+	// Wrong --if-sha256 MUST refuse --apply without modifying file
+	wrongSHA := strings.Repeat("0", 64)
+	code, _, errStr = runCLI("money", "--file", savePath, "--lucia-cash", "$15,000", "--if-sha256", wrongSHA, "--apply")
+	if code == 0 || !strings.Contains(errStr, "mismatch") {
+		t.Fatalf("expected --if-sha256 mismatch refusal, got code=%d err=%q", code, errStr)
+	}
+	// Matching --if-sha256 succeeds and commits
+	code, out, errStr = runCLI("money", "--file", savePath, "--lucia-cash", "$15,000", "--if-sha256", rep.InputSHA256, "--apply")
+	if code != 0 {
+		t.Fatalf("expected matching --if-sha256 apply to succeed, got code=%d err=%s", code, errStr)
+	}
+	var applied applyReport
+	if err := json.Unmarshal([]byte(out), &applied); err != nil {
+		t.Fatal(err)
+	}
+	if !applied.Applied || applied.SHA256 == "" || applied.SHA256 == rep.InputSHA256 {
+		t.Fatalf("expected applied=true with new sha256, got %+v", applied)
+	}
+	// Re-using the stale input_sha256 now fails!
+	code, _, errStr = runCLI("money", "--file", savePath, "--lucia-cash", "10k", "--if-sha256", rep.InputSHA256, "--apply")
+	if code == 0 || !strings.Contains(errStr, "mismatch") {
+		t.Fatalf("expected stale --if-sha256 to refuse after file changed, got code=%d err=%q", code, errStr)
 	}
 }
 
