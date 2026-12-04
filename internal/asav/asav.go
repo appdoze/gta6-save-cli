@@ -24,17 +24,21 @@ import (
 // ASAV container layout verified against Save Garage engine/xboxsave.py:31-56, 76-86
 // (ported from gta6-ps5-to-victory src/asav.rs).
 const (
-	HeaderSize         = 0x170 // 368 bytes (xboxsave.py:76)
-	HeaderChecksumSeed = uint32(0x4BF672ED)
-	FlagEncrypted      = uint32(0x80)  // offset 0x10 (xboxsave.py:79)
-	FlagIntegrity      = uint32(0x100) // offset 0x10 (xboxsave.py:79)
-	StoryFlags         = FlagEncrypted | FlagIntegrity
-	StoryKind          = uint32(1)
-	StoryMode          = uint32(3)
-	TrailerSize        = 32              // 32-byte integrity trailer (xboxsave.py:77)
-	AutosaveSlot       = "SARC0015"      // PS5 Autosave slot name (xboxsave.py:86)
-	PS5AutosaveSize    = 2 * 1024 * 1024 // Fixed 2 MiB PS5 memory.dat file size (xboxsave.py:87)
-	AutosaveMaxJSAVLen = 2080000         // Max JSAV size for Autosave (savedit.py:32)
+	HeaderSize                = 0x170 // 368 bytes (xboxsave.py:76)
+	HeaderChecksumSeed        = uint32(0x4BF672ED)
+	FlagEncrypted             = uint32(0x80)  // offset 0x10 (xboxsave.py:79)
+	FlagIntegrity             = uint32(0x100) // offset 0x10 (xboxsave.py:79)
+	StoryFlags                = FlagEncrypted | FlagIntegrity
+	StoryKind                 = uint32(1)
+	StoryMode                 = uint32(3)
+	TrailerSize               = 32              // 32-byte integrity trailer (xboxsave.py:77)
+	PlatformPS5               = uint32(1)       // ASAV version 1 = PS5 (xboxsave.py:82)
+	PlatformXbox              = uint32(2)       // ASAV version 2 = Xbox Series (xboxsave.py:82)
+	XboxSaveGameHeaderSize    = 0x128           // 296-byte Xbox "Save Game Header" blob (xboxsave.py:92)
+	XboxSaveGameHeaderVersion = uint32(6)       // SGH_VERSION = 6 (xboxsave.py:92)
+	AutosaveSlot              = "SARC0015"      // PS5 Autosave slot name (xboxsave.py:86)
+	PS5AutosaveSize           = 2 * 1024 * 1024 // Fixed 2 MiB PS5 memory.dat file size (xboxsave.py:87)
+	AutosaveMaxJSAVLen        = 2080000         // Max JSAV size for Autosave (savedit.py:32)
 
 	offVersion  = 0x04
 	offKind     = 0x08
@@ -47,6 +51,7 @@ const (
 	offTitle    = 0x28 // UTF-16LE title (up to 0x128)
 	offSlot     = 0x128
 	offAutosave = 0x150
+	offList     = 0x154 // SAVEDATA_LIST_PARAM (xboxsave.py:85)
 	offChecksum = 0x160 // signed-byte JOAAT seeded 0x4BF672ED of header[0:0x170] with [0x160:0x164] zeroed
 	offEnd      = 0x168 // 0x170 + len(ciphertext) + 32
 )
@@ -456,6 +461,122 @@ func Encrypt(jsavBytes, templateASAV []byte, keys Keys) ([]byte, error) {
 		return paddedFile, nil
 	}
 	return out, nil
+}
+
+// joaatSignedSeed computes Jenkins one-at-a-time over signed bytes with an explicit seed
+// (Save Garage engine/xboxsave.py:106-115, ported from gta6-ps5-to-victory).
+func joaatSignedSeed(data []byte, seed uint32) uint32 {
+	h := seed
+	for _, b := range data {
+		h += uint32(int32(int8(b)))
+		h += h << 10
+		h ^= h >> 6
+	}
+	h += h << 3
+	h ^= h >> 11
+	h += h << 15
+	return h
+}
+
+// Convert converts a GTA VI story ASAV container 1-to-1 between PS5 (version 1) and Xbox Series (version 2)
+// (Save Garage engine/xboxsave.py:524-554, ported from MIT Noamb15/gta6-ps5-to-victory).
+// The ciphertext stays bit-for-bit identical; only version (+0x04), header checksum (+0x160), integrity trailer,
+// and PS5 autosave 2 MiB padding change. Self-verifies by decrypting the output and matching the inner JSAV.
+func Convert(raw []byte, keys Keys, targetVersion uint32) ([]byte, *Info, error) {
+	if targetVersion != PlatformPS5 && targetVersion != PlatformXbox {
+		return nil, nil, fmt.Errorf("target ASAV platform version must be 1 (ps5) or 2 (xbox), got %d", targetVersion)
+	}
+	beforeJSAV, info, err := Decrypt(raw, keys)
+	if err != nil {
+		return nil, nil, fmt.Errorf("source ASAV validation failed: %w", err)
+	}
+	if info.Kind != StoryKind || info.Mode != StoryMode || info.Flags != StoryFlags {
+		return nil, nil, fmt.Errorf("only encrypted+integrity story saves (kind=1 mode=3 flags=0x180) can be converted (got kind=%d mode=%d flags=0x%x)", info.Kind, info.Mode, info.Flags)
+	}
+	logicalEnd := int(info.HeaderSizeField)
+	if logicalEnd < HeaderSize+aes.BlockSize+TrailerSize || logicalEnd > len(raw) {
+		return nil, nil, fmt.Errorf("invalid source ASAV logical end %d (file len %d)", logicalEnd, len(raw))
+	}
+	ct := raw[HeaderSize : logicalEnd-TrailerSize]
+	out := make([]byte, logicalEnd)
+	copy(out[:HeaderSize], raw[:HeaderSize])
+	binary.LittleEndian.PutUint32(out[offVersion:offVersion+4], targetVersion)
+	binary.LittleEndian.PutUint32(out[offEnd:offEnd+4], uint32(logicalEnd))
+	binary.LittleEndian.PutUint32(out[offChecksum:offChecksum+4], HeaderChecksum(out[:HeaderSize]))
+	copy(out[HeaderSize:logicalEnd-TrailerSize], ct)
+
+	tag, err := SaveTag(keys, out[:logicalEnd-TrailerSize])
+	if err != nil {
+		return nil, nil, err
+	}
+	copy(out[logicalEnd-TrailerSize:], tag)
+
+	// PS5 Autosave (SARC0015 / memory.dat) is always padded to 2 MiB; Xbox blobs end at logicalEnd (xboxsave.py:526-527, 547-554).
+	if targetVersion == PlatformPS5 && info.Slot == AutosaveSlot {
+		if len(out) > PS5AutosaveSize {
+			return nil, nil, fmt.Errorf("converted autosave (%d bytes) exceeds PS5 2 MiB (%d bytes) limit", len(out), PS5AutosaveSize)
+		}
+		padded := make([]byte, PS5AutosaveSize)
+		copy(padded, out)
+		out = padded
+	}
+
+	// Self-verify the converted container decodes back to the exact same JSAV bytes!
+	afterJSAV, afterInfo, err := Decrypt(out, keys)
+	if err != nil {
+		return nil, nil, fmt.Errorf("converted ASAV failed self-verification: %w", err)
+	}
+	if afterInfo.Version != targetVersion || !bytes.Equal(afterJSAV, beforeJSAV) {
+		return nil, nil, fmt.Errorf("converted ASAV payload mismatch after round-trip verification")
+	}
+	return out, afterInfo, nil
+}
+
+func sghChain(b []byte) uint32 {
+	ranges := [][2]int{
+		{0x10, 0x18},
+		{0x24, 0x124},
+		{0x18, 0x1C},
+		{0x1C, 0x20},
+		{0x20, 0x24},
+		{0x08, 0x0C},
+	}
+	var x uint32
+	for _, r := range ranges {
+		x = joaatSignedSeed(b[r[0]:r[1]], x)
+	}
+	return x
+}
+
+// BuildXboxSaveGameHeader builds the 296-byte (0x128) Xbox "Save Game Header" blob from an Xbox (version=2)
+// story ASAV container (Save Garage engine/xboxsave.py:557-580, ported from MIT Noamb15/gta6-ps5-to-victory).
+func BuildXboxSaveGameHeader(xboxASAV []byte) ([]byte, error) {
+	info, err := Inspect(xboxASAV)
+	if err != nil {
+		return nil, err
+	}
+	if !info.ChecksumOK || info.Version != PlatformXbox || int(info.HeaderSizeField) != len(xboxASAV) {
+		return nil, fmt.Errorf("Save Game Header requires an exact-length Xbox (version=2) ASAV container (got version=%d len=%d end=%d checksum_ok=%v)", info.Version, len(xboxASAV), info.HeaderSizeField, info.ChecksumOK)
+	}
+	b := make([]byte, XboxSaveGameHeaderSize)
+	binary.LittleEndian.PutUint32(b[0x00:0x04], XboxSaveGameHeaderVersion)
+	binary.LittleEndian.PutUint32(b[0x04:0x08], uint32(len(xboxASAV)))
+	binary.LittleEndian.PutUint32(b[0x08:0x0C], joaatSignedSeed(xboxASAV, 0))
+	copy(b[0x10:0x18], xboxASAV[offTime:offTime+8])
+	copy(b[0x18:0x1C], xboxASAV[offList:offList+4])
+	copy(b[0x1C:0x24], xboxASAV[offClear:offClear+8])
+	copy(b[0x24:0x124], xboxASAV[offTitle:offSlot])
+	binary.LittleEndian.PutUint32(b[0x0C:0x10], sghChain(b))
+	return b, nil
+}
+
+// VerifyXboxSaveGameHeader returns true iff blob is the exact 296-byte Save Game Header for xboxASAV.
+func VerifyXboxSaveGameHeader(blob, xboxASAV []byte) bool {
+	want, err := BuildXboxSaveGameHeader(xboxASAV)
+	if err != nil {
+		return false
+	}
+	return bytes.Equal(blob, want)
 }
 
 // FIPS 180-4 SHA-256 constants and block compression from an arbitrary 8-word state

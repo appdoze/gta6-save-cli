@@ -242,3 +242,80 @@ func TestR5_R6_R7_ASAVTimestampAutosaveSizeAndPadding(t *testing.T) {
 		t.Fatalf("R6 regression: expected Encrypt to refuse oversized JSAV for SARC0015")
 	}
 }
+
+// TestUpgrade4_PS5XboxConvertAndSaveGameHeader verifies PS5 <-> Xbox 1-to-1 conversion and the 296-byte
+// Xbox "Save Game Header" blob (matching Save Garage engine/xboxsave.py:524-596).
+func TestUpgrade4_PS5XboxConvertAndSaveGameHeader(t *testing.T) {
+	jsavData := buildMinimalValidJSAV(t)
+	tmp := t.TempDir()
+	kf := filepath.Join(tmp, "keys.json")
+	if err := os.WriteFile(kf, []byte(`{
+		"key": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+		"counter": "0102030405060708090a0b0c0d0e0f10",
+		"inner": ["6a09e667","bb67ae85","3c6ef372","a54ff53a","510e527f","9b05688c","1f83d9ab","5be0cd19"],
+		"outer": ["11111111","22222222","33333333","44444444","55555555","66666666","77777777","88888888"]
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := LoadKeyFile(kf)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Manual save PS5 -> Xbox -> PS5 round-trip keeps identical ciphertext & JSAV
+	ps5Manual, err := Encrypt(jsavData, makeStoryTemplate(), keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	xboxManual, xInfo, err := Convert(ps5Manual, keys, PlatformXbox)
+	if err != nil {
+		t.Fatalf("PS5->Xbox Convert failed: %v", err)
+	}
+	if xInfo.Version != PlatformXbox || !xInfo.ChecksumOK {
+		t.Fatalf("unexpected Xbox info: %+v", xInfo)
+	}
+	// Ciphertext bytes [0x170 : end-32] MUST be identical 1-to-1
+	if !bytes.Equal(ps5Manual[HeaderSize:len(ps5Manual)-TrailerSize], xboxManual[HeaderSize:len(xboxManual)-TrailerSize]) {
+		t.Fatalf("PS5->Xbox altered ciphertext")
+	}
+	// Build & verify 296-byte Xbox Save Game Header
+	sgh, err := BuildXboxSaveGameHeader(xboxManual)
+	if err != nil {
+		t.Fatalf("BuildXboxSaveGameHeader failed: %v", err)
+	}
+	if len(sgh) != XboxSaveGameHeaderSize || !VerifyXboxSaveGameHeader(sgh, xboxManual) {
+		t.Fatalf("Xbox Save Game Header verification failed (len=%d)", len(sgh))
+	}
+	// Convert back Xbox -> PS5 must match original PS5 bytes!
+	ps5Back, pInfo, err := Convert(xboxManual, keys, PlatformPS5)
+	if err != nil {
+		t.Fatalf("Xbox->PS5 Convert failed: %v", err)
+	}
+	if pInfo.Version != PlatformPS5 || !bytes.Equal(ps5Back, ps5Manual) {
+		t.Fatalf("Xbox->PS5 round-trip did not match original PS5 ASAV")
+	}
+
+	// 2. Autosave (SARC0015): 2 MiB PS5 -> trimmed Xbox -> 2 MiB PS5
+	tplAuto := make([]byte, PS5AutosaveSize)
+	copy(tplAuto, makeStoryTemplate())
+	copy(tplAuto[offSlot:], "SARC0015\x00\x00\x00\x00")
+	binary.LittleEndian.PutUint32(tplAuto[offChecksum:offChecksum+4], HeaderChecksum(tplAuto))
+	ps5Auto, err := Encrypt(jsavData, tplAuto, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	xboxAuto, xaInfo, err := Convert(ps5Auto, keys, PlatformXbox)
+	if err != nil {
+		t.Fatalf("PS5 Autosave -> Xbox Convert failed: %v", err)
+	}
+	if len(xboxAuto) != int(xaInfo.HeaderSizeField) || len(xboxAuto) >= PS5AutosaveSize {
+		t.Fatalf("expected Xbox autosave trimmed to logical end %d, got %d", xaInfo.HeaderSizeField, len(xboxAuto))
+	}
+	ps5AutoBack, paInfo, err := Convert(xboxAuto, keys, PlatformPS5)
+	if err != nil {
+		t.Fatalf("Xbox Autosave -> PS5 Convert failed: %v", err)
+	}
+	if paInfo.Version != PlatformPS5 || len(ps5AutoBack) != PS5AutosaveSize {
+		t.Fatalf("expected PS5 autosave padded to %d, got %d", PS5AutosaveSize, len(ps5AutoBack))
+	}
+}

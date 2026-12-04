@@ -65,6 +65,7 @@ Commands:
     gta6lab asav-inspect --file <asav|zip> [--zip-entry <entry>]
     gta6lab asav-decrypt --file <asav|zip> [--zip-entry <entry>] --key-file <keys.json> --out <SARC.jsav> [--force]
     gta6lab asav-encrypt --file <jsav|zip> [--zip-entry <entry>] --template <orig_asav> [--template-zip-entry <e>] --key-file <keys.json> --out <SARC.asav> [--force]
+    gta6lab asav-convert --file <asav|zip> [--zip-entry <entry>] --to <ps5|xbox> --key-file <keys.json> --out <SARC.asav> [--out-header <Save_Game_Header>] [--force]
 
   Unified Data Catalog & Local REST API (hashdb, cheats61, xenoking, save-garage, ViceHex, neon-tide, starocean101, six.mics.dev):
     gta6lab catalog-sync   [--cache <dir>] [--sources all|hashdb,cheats61,xenoking,savegarage,vicehex,neontide,starocean101,sixmics]
@@ -1257,6 +1258,91 @@ func run(args []string, stdout, stderr io.Writer) int {
 			"out":        *outPath,
 			"size_bytes": len(enc),
 		})
+		return 0
+
+	case "asav-convert":
+		fs := flag.NewFlagSet("asav-convert", flag.ContinueOnError)
+		file := fs.String("file", "", "Path to source PS5 or Xbox ASAV save (or ZIP)")
+		ze := fs.String("zip-entry", "", "Optional ZIP entry")
+		toPlat := fs.String("to", "", "Target platform: ps5 or xbox")
+		keyFile := fs.String("key-file", "", "Path to user-supplied Layer-2 keys.json or key file")
+		outPath := fs.String("out", "", "Destination path for converted ASAV file")
+		outHdr := fs.String("out-header", "", "Optional path to write the 296-byte Xbox 'Save Game Header' blob (when --to xbox)")
+		force := fs.Bool("force", false, "Overwrite output file(s) if they already exist")
+		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
+			return code
+		}
+		if *file == "" || *toPlat == "" || *keyFile == "" || *outPath == "" {
+			fmt.Fprintln(stderr, "error: --file, --to (ps5|xbox), --key-file, and --out are required")
+			return 1
+		}
+		var targetVer uint32
+		switch strings.ToLower(strings.TrimSpace(*toPlat)) {
+		case "ps5":
+			targetVer = asav.PlatformPS5
+		case "xbox":
+			targetVer = asav.PlatformXbox
+		default:
+			fmt.Fprintf(stderr, "error: --to must be 'ps5' or 'xbox' (got %q)\n", *toPlat)
+			return 1
+		}
+		if !*force {
+			if _, err := os.Stat(*outPath); err == nil {
+				fmt.Fprintf(stderr, "error: %q already exists (pass --force to overwrite)\n", *outPath)
+				return 1
+			}
+			if *outHdr != "" {
+				if _, err := os.Stat(*outHdr); err == nil {
+					fmt.Fprintf(stderr, "error: %q already exists (pass --force to overwrite)\n", *outHdr)
+					return 1
+				}
+			}
+		}
+		keys, err := asav.LoadKeyFile(*keyFile)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		raw, err := jsav.ReadTarget(jsav.Target{File: *file, ZipEntry: *ze})
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		converted, info, err := asav.Convert(raw, keys, targetVer)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		if err := jsav.AtomicWrite(*outPath, converted); err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		res := map[string]any{
+			"out":        *outPath,
+			"size_bytes": len(converted),
+			"platform":   strings.ToLower(strings.TrimSpace(*toPlat)),
+			"version":    info.Version,
+			"slot":       info.Slot,
+			"title":      info.Title,
+		}
+		if *outHdr != "" {
+			if targetVer != asav.PlatformXbox {
+				fmt.Fprintln(stderr, "error: --out-header is only valid when converting --to xbox")
+				return 1
+			}
+			sgh, err := asav.BuildXboxSaveGameHeader(converted)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			if err := jsav.AtomicWrite(*outHdr, sgh); err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			res["out_header"] = *outHdr
+			res["header_size_bytes"] = len(sgh)
+		}
+		printJSON(stdout, res)
 		return 0
 
 	case "catalog-sync":
