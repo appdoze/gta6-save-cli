@@ -10,8 +10,9 @@ import (
 
 // UnlockChallengeSet sets completion flags in block 0x3000010d (and replaces pSaveParam with the
 // empty parameter {"$type":"0x209f39e2"}). When "cheats" / "0xd6d53427" / "all" is requested,
-// it ALSO sets bit 2 (state |= 2) for all 62 PS5-verified cheat unlock IDs (including Super Jump
-// 0x5469bc9c) in unlock list blocks 0x6df5d2cf and 0x7f587594 so cheats are actually unlocked in-game.
+// it ALSO sets bit 2 (state |= 2) for all 62 cheat unlock IDs (61 PS5-verified cheats plus Super Jump
+// 0x5469bc9c from Save Garage cheatdata.py) in unlock list blocks 0x6df5d2cf and 0x7f587594 so cheats
+// are actually unlocked in-game.
 func UnlockChallengeSet(raw []byte, targetSetIDs []string) ([]byte, []string, error) {
 	c, err := jsav.Parse(raw)
 	if err != nil {

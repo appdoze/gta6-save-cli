@@ -665,7 +665,7 @@ func (c *Catalog) loadCheatsCSV(path string) {
 			})
 		}
 	}
-	// G23: Include the 62nd PS5-verified cheat (Super Jump, Save Garage engine/cheatdata.py:37)
+	// G23: Include the 62nd cheat (Super Jump, Save Garage engine/cheatdata.py:37)
 	// alongside the 61 cheats from Eizovoid/GTA-VI-61-CheatCodes-Unlocker.
 	hasSuperJump := false
 	for _, ch := range c.Cheats {

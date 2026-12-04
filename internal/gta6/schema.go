@@ -157,8 +157,9 @@ var KnownTools = []struct {
 	{0x311b5b76, "Tracker jammer"},
 }
 
-// KnownCheatUnlockIDs holds all 62 PS5-verified cheat unlock item IDs in blocks 0x6df5d2cf and 0x7f587594
-// (61 from EizoVoid's GTA-VI-61-CheatCodes-Unlocker / Save Garage cheatdata.py + 62nd Super Jump 0x5469bc9c from Save Garage v1.43.7, GPL-3.0).
+// KnownCheatUnlockIDs holds all 62 cheat unlock item IDs in blocks 0x6df5d2cf and 0x7f587594
+// (61 PS5-verified cheats from EizoVoid's GTA-VI-61-CheatCodes-Unlocker / Save Garage cheatdata.py
+// plus the 62nd cheat Super Jump 0x5469bc9c from Save Garage v1.43.7, GPL-3.0).
 var KnownCheatUnlockIDs = []uint32{
 	0x7f287fc1, 0x1dbf68a3, 0x008ed056, 0xb4d6e48e, 0xc8ebd173, 0x19129ec4,
 	0x469e81ec, 0xaa4633e9, 0xd0a22d4c, 0xfde0f9ee, 0x9dee5781, 0x3adb11e6,
