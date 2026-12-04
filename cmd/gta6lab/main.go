@@ -46,7 +46,7 @@ Commands:
 
   Phase 2 — Core Safe Editors (Money, Player, World, Cheats):
     gta6lab money       --file <save|zip> [--zip-entry <entry>] [--lucia-cash N] [--jason-cash N] [--bank N] [--savings N] [--house-stash N] [--rainy-day N] [--clear-cheat-flag] [--make-spendable] [--max] [--force-frozen] [--apply]
-    gta6lab player      --file <save|zip> [--zip-entry <entry>] [--active lucia|jason] [--health N] [--max-health N] [--armour N] [--relationship N] [--rel-level 0..4] [--rel-locked true|false] [--unlock-phone-apps] [--apply]
+    gta6lab player      --file <save|zip> [--zip-entry <entry>] [--active lucia|jason] [--health N] [--max-health N] [--armour N] [--relationship N] [--rel-level 0..4] [--rel-locked true|false] [--criminal-profile F] [--lucia-profile F] [--jason-profile F] [--unlock-phone-apps] [--apply]
     gta6lab world       --file <save|zip> [--zip-entry <entry>] [--time HH:MM:SS] [--date YYYY-MM-DD] [--teleport x,y,z|place] [--reveal-map] [--fog-from <donor>] [--apply]
     gta6lab cheats      --file <save|zip> [--zip-entry <entry>] [--set cheats|achievements|all|0x...] [--allow-before-ending] [--apply]
 
@@ -579,6 +579,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		rel := fs.Int64("relationship", -1, "Set relationship score (0..100)")
 		relLvl := fs.Int64("rel-level", -1, "Set relationship level (0..4)")
 		relLock := fs.String("rel-locked", "", "Set relationship locked: true or false (false also clears disabled $0xa166f47a)")
+		crimProf := fs.Float64("criminal-profile", 0, "Set both Lucia & Jason criminal profile (-100..10; new game = -25)")
+		luProf := fs.Float64("lucia-profile", 0, "Set Lucia criminal profile (-100..10; new game = -25)")
+		jaProf := fs.Float64("jason-profile", 0, "Set Jason criminal profile (-100..10; new game = -25)")
 		unlockPhone := fs.Bool("unlock-phone-apps", false, "OR phone apps bitfield ($0x13964c2c) with 8111 (unlocks Scooter Bros early)")
 		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
 		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
@@ -604,6 +607,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		if passed["rel-level"] {
 			req.RelLevel = relLvl
+		}
+		if passed["criminal-profile"] {
+			v1, v2 := *crimProf, *crimProf
+			req.LuciaProfile = &v1
+			req.JasonProfile = &v2
+		}
+		if passed["lucia-profile"] {
+			req.LuciaProfile = luProf
+		}
+		if passed["jason-profile"] {
+			req.JasonProfile = jaProf
 		}
 		if *relLock != "" {
 			b, err := strconv.ParseBool(*relLock)

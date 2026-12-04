@@ -8,30 +8,32 @@ import (
 	"sort"
 	"strings"
 
+	"gta6-save-cli/internal/joaat"
 	"gta6-save-cli/internal/jsav"
 )
 
 // Summary is a rich read-only inspection report for a decoded GTA VI JSAV save.
 type Summary struct {
-	File            string         `json:"file"`
-	Version         uint32         `json:"version"`
-	SizeBytes       int            `json:"size_bytes"`
-	Aligned16       bool           `json:"aligned_16"`
-	SHA256          string         `json:"sha256"`
-	CodeBlocks      int            `json:"code_blocks"`
-	ScriptBlocks    int            `json:"script_blocks"`
-	ActiveCharacter string         `json:"active_character,omitempty"`
-	WorldClock      string         `json:"world_clock,omitempty"`
-	Coords          *[3]float64    `json:"coords,omitempty"`
-	HealthStat      *HealthMeters  `json:"health_meters,omitempty"`
-	Money           MoneySummary   `json:"money"`
-	Completion      CompletionInfo `json:"completion"`
-	Relationship    *Relationship  `json:"relationship,omitempty"`
-	FogOfWar        *FogSummary    `json:"fog_of_war,omitempty"`
-	Inventory       InventoryInfo  `json:"inventory"`
-	Tools           []ToolStatus   `json:"tools,omitempty"`
-	Challenges      []ChallengeSet `json:"challenges,omitempty"`
-	Doctor          DoctorReport   `json:"doctor"`
+	File            string            `json:"file"`
+	Version         uint32            `json:"version"`
+	SizeBytes       int               `json:"size_bytes"`
+	Aligned16       bool              `json:"aligned_16"`
+	SHA256          string            `json:"sha256"`
+	CodeBlocks      int               `json:"code_blocks"`
+	ScriptBlocks    int               `json:"script_blocks"`
+	ActiveCharacter string            `json:"active_character,omitempty"`
+	WorldClock      string            `json:"world_clock,omitempty"`
+	Coords          *[3]float64       `json:"coords,omitempty"`
+	HealthStat      *HealthMeters     `json:"health_meters,omitempty"`
+	Money           MoneySummary      `json:"money"`
+	Completion      CompletionInfo    `json:"completion"`
+	Relationship    *Relationship     `json:"relationship,omitempty"`
+	CriminalProfile *CriminalProfiles `json:"criminal_profile,omitempty"`
+	FogOfWar        *FogSummary       `json:"fog_of_war,omitempty"`
+	Inventory       InventoryInfo     `json:"inventory"`
+	Tools           []ToolStatus      `json:"tools,omitempty"`
+	Challenges      []ChallengeSet    `json:"challenges,omitempty"`
+	Doctor          DoctorReport      `json:"doctor"`
 }
 
 type HealthMeters struct {
@@ -59,6 +61,11 @@ type Relationship struct {
 	Value  int64 `json:"value"`
 	Level  int64 `json:"level"`
 	Locked bool  `json:"locked"`
+}
+
+type CriminalProfiles struct {
+	Lucia *float64 `json:"lucia,omitempty"`
+	Jason *float64 `json:"jason,omitempty"`
 }
 
 type FogSummary struct {
@@ -171,13 +178,38 @@ func Inspect(raw []byte, label string, full bool) (*Summary, error) {
 		}
 	}
 
-	// 3. Relationship
+	// 3. Relationship & Criminal Profiles (0x22a87829)
 	if body, ok, err := c.DecodeBlock(BlockPlayer); err == nil && ok && body != nil {
 		val, okVal := asInt64(body["$0xab1347a3"])
 		lvl, okLvl := asInt64(body["$0x650b110b"])
 		locked, _ := body["$0x5a51aa09"].(bool)
 		if okVal || okLvl {
 			rep.Relationship = &Relationship{Value: val, Level: lvl, Locked: locked}
+		}
+		if attrSets, okS := body["$0xdad204f6"].([]any); okS {
+			luHash, jaHash := joaat.Hash("lucia"), joaat.Hash("jason")
+			var cp CriminalProfiles
+			for _, rawSet := range attrSets {
+				sm, okM := rawSet.(map[string]any)
+				if !okM {
+					continue
+				}
+				h, okH := parseTypedHash(sm["$0xacec22be"])
+				if !okH {
+					continue
+				}
+				if pv, okP := asFloat64(sm["$0x177caa16"]); okP {
+					v := pv
+					if h == luHash {
+						cp.Lucia = &v
+					} else if h == jaHash {
+						cp.Jason = &v
+					}
+				}
+			}
+			if cp.Lucia != nil || cp.Jason != nil {
+				rep.CriminalProfile = &cp
+			}
 		}
 	}
 

@@ -5,7 +5,16 @@ import (
 	"math"
 	"strings"
 
+	"gta6-save-cli/internal/joaat"
 	"gta6-save-cli/internal/jsav"
+)
+
+// Criminal profile bounds (Save Garage engine/player.py:125 uses -100..0.25; real PS5 saves such as
+// SARC0006 and Astra XO's 263-save survey observe -100..+10.0, with new game = -25.0).
+const (
+	CriminalProfileMin     = -100.0
+	CriminalProfileMax     = 10.0
+	CriminalProfileNewGame = -25.0
 )
 
 // PlayerEdit specifies optional player/character edits. Nil fields are untouched.
@@ -17,7 +26,9 @@ type PlayerEdit struct {
 	Relationship    *int64   // 0..100
 	RelLevel        *int64   // 0..4
 	RelLocked       *bool
-	UnlockPhoneApps bool // ORs phone apps bitfield ($0x13964c2c in 0x96f1a1c3) with 8111 (unlocks Scooter Bros early)
+	LuciaProfile    *float64 // -100..0.25 (Save Garage engine/player.py:125, $0x22a87829.$0xdad204f6 -> $0x177caa16)
+	JasonProfile    *float64 // -100..0.25 (Save Garage engine/player.py:125, $0x22a87829.$0xdad204f6 -> $0x177caa16)
+	UnlockPhoneApps bool     // ORs phone apps bitfield ($0x13964c2c in 0x96f1a1c3) with 8111 (unlocks Scooter Bros early)
 }
 
 // EditPlayer surgically edits character, health, vest armour, and relationship fields.
@@ -91,8 +102,8 @@ func EditPlayer(raw []byte, req PlayerEdit) ([]byte, []string, error) {
 		replacements[BlockActivePed] = cur
 	}
 
-	// 2. Relationship block (0x22a87829)
-	if req.Relationship != nil || req.RelLevel != nil || req.RelLocked != nil {
+	// 2. PlayerCharacter block (0x22a87829): relationship & criminal profile
+	if req.Relationship != nil || req.RelLevel != nil || req.RelLocked != nil || req.LuciaProfile != nil || req.JasonProfile != nil {
 		blkBytes, ok := c.BlockBytes(BlockPlayer)
 		if !ok {
 			return nil, nil, fmt.Errorf("player/relationship block 0x22a87829 missing")
@@ -139,6 +150,82 @@ func EditPlayer(raw []byte, req PlayerEdit) ([]byte, []string, error) {
 				}
 			}
 			actions = append(actions, fmt.Sprintf("relationship locked -> %t", *req.RelLocked))
+		}
+		// Criminal profile editing (Save Garage engine/player.py:6-7, 125, 169-209, 675-678, 707-712)
+		if req.LuciaProfile != nil || req.JasonProfile != nil {
+			pBody, okP, pErr := c.DecodeBlock(BlockPlayer)
+			if pErr != nil || !okP || pBody == nil {
+				return nil, nil, fmt.Errorf("player block 0x22a87829 unreadable")
+			}
+			attrSets, okS := pBody["$0xdad204f6"].([]any)
+			if !okS {
+				return nil, nil, fmt.Errorf("player block 0x22a87829 missing attributeSet $0xdad204f6 (attributes_layout)")
+			}
+			idxByChar := map[string]int{}
+			luHash, jaHash := joaat.Hash("lucia"), joaat.Hash("jason")
+			for idx, rawSet := range attrSets {
+				sm, okM := rawSet.(map[string]any)
+				if !okM {
+					return nil, nil, fmt.Errorf("malformed attributeSet entry %d in 0x22a87829 (attributes_layout)", idx)
+				}
+				h, okH := parseTypedHash(sm["$0xacec22be"])
+				if !okH {
+					continue
+				}
+				var who string
+				switch h {
+				case luHash:
+					who = "lucia"
+				case jaHash:
+					who = "jason"
+				default:
+					continue
+				}
+				if _, dup := idxByChar[who]; dup {
+					return nil, nil, fmt.Errorf("duplicate attributeSet entry for %s in 0x22a87829 (attributes_layout)", who)
+				}
+				idxByChar[who] = idx
+			}
+			type profReq struct {
+				key   string
+				label string
+				val   *float64
+			}
+			for _, pr := range []profReq{
+				{"lucia", "Lucia", req.LuciaProfile},
+				{"jason", "Jason", req.JasonProfile},
+			} {
+				if pr.val == nil {
+					continue
+				}
+				v := *pr.val
+				if math.IsNaN(v) || math.IsInf(v, 0) || v < CriminalProfileMin || v > CriminalProfileMax {
+					return nil, nil, fmt.Errorf("%s criminal profile %v out of safe range %.0f..%.2f (out_of_range)", pr.label, v, CriminalProfileMin, CriminalProfileMax)
+				}
+				idx, found := idxByChar[pr.key]
+				if !found {
+					return nil, nil, fmt.Errorf("attributeSet entry for %s missing from 0x22a87829 (attributes_layout)", pr.label)
+				}
+				sm := attrSets[idx].(map[string]any)
+				if _, okF := asFloat64(sm["$0x177caa16"]); !okF {
+					return nil, nil, fmt.Errorf("%s criminal profile $0x177caa16 missing or non-numeric (layout_changed)", pr.label)
+				}
+				// Exact Save Garage profile_token: float32 formatted with 6 decimals, normalizing -0.0 to 0.000000
+				f32 := float32(v)
+				if f32 == 0 {
+					f32 = 0
+				}
+				tok := fmt.Sprintf("%.6f", float64(f32))
+				p := jsav.ExpandBlockPath(ent, cur, fmt.Sprintf("$0xdad204f6.%d.$0x177caa16", idx))
+				oldTok, _ := jsav.GetJSONPath(cur, p)
+				if oldTok != tok {
+					cur, _, _, err = jsav.EditJSONPath(cur, p, tok, false)
+					if err != nil {
+						return nil, nil, fmt.Errorf("edit %s criminal profile: %w", pr.label, err)
+					}
+					actions = append(actions, fmt.Sprintf("%s criminal profile: %s -> %s", pr.label, oldTok, tok))
+				}
+			}
 		}
 		replacements[BlockPlayer] = cur
 	}
