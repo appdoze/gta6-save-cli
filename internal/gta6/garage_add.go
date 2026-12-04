@@ -433,10 +433,14 @@ func AddStockVehicle(raw []byte, spec StockVehicleInput, allowAircraft, allowUnc
 	if err != nil {
 		return nil, "", err
 	}
-	rebuilt, err := c.ReplaceBlocks(map[uint32][]byte{
+	replacements := map[uint32][]byte{
 		BlockInventory:   cur,
 		BlockVehPayloads: newPBytes,
-	})
+	}
+	if err := syncAddedVehicleOwnershipAndCompendium(c, replacements, spec.ModelHash); err != nil {
+		return nil, "", fmt.Errorf("sync vehicle ownership/compendium: %w", err)
+	}
+	rebuilt, err := c.ReplaceBlocks(replacements)
 	if err != nil {
 		return nil, "", err
 	}

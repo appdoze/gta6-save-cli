@@ -518,10 +518,14 @@ func keepOneStolenVehicle(raw []byte, tgt StolenVehicleEntry) ([]byte, string, e
 		return nil, "", err
 	}
 
-	rebuilt, err := c.ReplaceBlocks(map[uint32][]byte{
+	replacements := map[uint32][]byte{
 		BlockInventory:   newInvBytes,
 		BlockVehPayloads: newPBytes,
-	})
+	}
+	if err := syncAddedVehicleOwnershipAndCompendium(c, replacements, tgt.ModelHashVal); err != nil {
+		return nil, "", fmt.Errorf("sync kept vehicle ownership/compendium: %w", err)
+	}
+	rebuilt, err := c.ReplaceBlocks(replacements)
 	if err != nil {
 		return nil, "", err
 	}
