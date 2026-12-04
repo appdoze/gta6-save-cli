@@ -32,9 +32,10 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 # Semantic + block-level diff between two saves
 .\bin\gta6lab.exe diff --a .\SARC0006 --b .\SARC0000
 
-# JOAAT-32 hashing & MIT gta6-hash-database TSV streaming lookup
+# JOAAT-32 hashing & built-in offline lookup (5,727 named items from MIT gta6-hash-database, no --db needed!)
 .\bin\gta6lab.exe hash --joaat total_progress
 .\bin\gta6lab.exe hash --hash 0x5082e933
+.\bin\gta6lab.exe hash --find "rhino"
 .\bin\gta6lab.exe hash --db .\hashes.tsv --find "rhino"
 
 # Raw JSAV block listing & surgical JSON path read/edit (use single quotes around $0x... in PowerShell!)
@@ -54,7 +55,7 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 .\bin\gta6lab.exe money --file .\SARC0000 --max --apply
 # Strip excess/foreign checking stacks (>100 stacks can lock spending in-game) and refill the 4 normal boxes to $2,000,000
 .\bin\gta6lab.exe money --file .\SARC0000 --make-spendable --apply
-.\bin\gta6lab.exe player --file .\SARC0000 --active jason --health 250 --armour 150 --relationship 100 --rel-locked false --unlock-phone-apps --apply
+.\bin\gta6lab.exe player --file .\SARC0000 --active jason --health 250 --armour 150 --relationship 100 --rel-locked false --lucia-profile 0.25 --jason-profile 0.25 --unlock-phone-apps --apply
 .\bin\gta6lab.exe world --file .\SARC0000 --time 18:30:00 --date 2026-12-02 --teleport "vice-beach" --reveal-map --apply
 .\bin\gta6lab.exe cheats --file .\SARC0000 --set cheats --allow-before-ending --apply
 ```
@@ -69,6 +70,9 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 ### Phase 4 — Garage, Add/Import Vehicle, Custom Plates & Subsystem Transplant
 ```powershell
 .\bin\gta6lab.exe garage --file .\SARC0000 --list
+.\bin\gta6lab.exe garage --file .\SARC0000 --add-big all --apply              # PS5-tested Rhino Tank, Brigade, '20 Marshall (call via ScooterBrothers)
+.\bin\gta6lab.exe garage --file .\SARC0000 --list-stolen
+.\bin\gta6lab.exe garage --file .\SARC0000 --keep-stolen all --apply          # [Experimental] Neon Tide v0.6.14 Keep-it for stolen street cars
 .\bin\gta6lab.exe garage --file .\SARC0000 --add-car "Carbon RS" --apply
 .\bin\gta6lab.exe garage --file .\SARC0000 --set-plate-idx 30 --plate "GTA  LAB" --apply
 # Unlock the in-game Chop Shop / Tracker Removal mechanic (safe Save Garage method)
@@ -91,11 +95,19 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 # One-command 100% + Modded Mega preset (adds all 62 cheats incl. Super Jump, max cash/bank/savings, max ammo, all 8 PS5 consumables, armour 150, strips risky aircraft)
 .\bin\gta6lab.exe preset --file .\SARC0006 --name modded-mega --apply
 
+# Real 100% completion edits (persists across saves! 130th stunt jump 0x60b335d5 + all 397 stunts, 149 robberies + 13 vaults, Hit 'n' Run VC races, proven collectibles)
+.\bin\gta6lab.exe complete --file .\SARC0000 --real-all --apply
+.\bin\gta6lab.exe complete --file .\SARC0000 --real-stunts --real-robberies --real-races --real-collectibles --apply
+# Redirect an oversized Autosave (memory.dat > 2,080,000 bytes) edit cleanly to a manual save slot:
+.\bin\gta6lab.exe complete --file .\memory.dat --real-all --out-manual .\SARC0000 --apply
+
 .\bin\gta6lab.exe complete --file .\SARC0000 --overall 100 --story 100 --apply
 .\bin\gta6lab.exe recipe --file .\SARC0000 --recipe .\my_preset.json --apply
 .\bin\gta6lab.exe asav-inspect --file .\PPSA38500_saves_dec.zip --zip-entry PPSA38500/sdimg_SAVEDATASARC0006/SARC0006
 .\bin\gta6lab.exe asav-decrypt --file .\SARC0006.asav --key-file .\my_keys.json --out .\SARC0006.jsav
 .\bin\gta6lab.exe asav-encrypt --file .\SARC0006.jsav --template .\SARC0006.asav --key-file .\my_keys.json --out .\SARC0006_new.asav
+# PS5 <-> Xbox Series 1-to-1 ASAV conversion + 296-byte Xbox Save Game Header generation:
+.\bin\gta6lab.exe asav-convert --file .\SARC0006_ps5.asav --to xbox --key-file .\my_keys.json --out .\SARC0006_xbox.asav --out-header ".\Save Game Header"
 ```
 
 ### Unified Data Catalog & Local REST API

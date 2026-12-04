@@ -141,17 +141,25 @@ func TestG13_BadValuesAndNoOpNeverReportAppliedOrBackup(t *testing.T) {
 	}
 }
 
-// TestG22_VersionAndHelpUpToDate verifies Bug G22 and v1.5.2 flags.
+// TestG22_VersionAndHelpUpToDate verifies Bug G22 and v1.6.0 flags.
 func TestG22_VersionAndHelpUpToDate(t *testing.T) {
 	code, out, errStr := runCLI("--version")
-	if code != 0 || !strings.Contains(out, "1.5.2") {
-		t.Fatalf("G22 regression: expected version 1.5.2, got code=%d out=%q err=%q", code, out, errStr)
+	if code != 0 || !strings.Contains(out, "1.6.0") {
+		t.Fatalf("G22 regression: expected version 1.6.0, got code=%d out=%q err=%q", code, out, errStr)
 	}
 	code, help, errStr := runCLI("--help")
 	if code != 0 {
 		t.Fatalf("--help failed: %s", errStr)
 	}
-	for _, fl := range []string{"--house-stash", "--rainy-day", "--clear-cheat-flag", "--unlock-phone-apps", "--allow-before-ending", "--reset-vest", "--strip-outfit-hiders", "--unlock-state15", "--make-spendable", "--unlock-tracker-removal", "--strip-trackers"} {
+	for _, fl := range []string{
+		"--house-stash", "--rainy-day", "--clear-cheat-flag", "--unlock-phone-apps",
+		"--criminal-profile", "--lucia-profile", "--jason-profile",
+		"--allow-before-ending", "--reset-vest", "--strip-outfit-hiders", "--unlock-state15",
+		"--make-spendable", "--unlock-tracker-removal", "--strip-trackers",
+		"--add-big", "--list-stolen", "--keep-stolen",
+		"--real-stunts", "--real-robberies", "--real-races", "--real-collectibles", "--real-all",
+		"--out-manual", "asav-convert",
+	} {
 		if !strings.Contains(help, fl) {
 			t.Fatalf("G22 regression: --help missing flag %s", fl)
 		}
