@@ -7,8 +7,27 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 )
+
+// AutosaveMaxJSAVSize is the maximum safe JSAV size for a PS5 Autosave (memory.dat / sdimg_sce_sdmemory)
+// before re-packing overflows the fixed 2 MiB slot (Save Garage engine/savedit.py:32).
+const AutosaveMaxJSAVSize = 2080000
+
+// IsAutosaveTarget returns true when target points at a PS5 Autosave (memory.dat / sdimg_sce_sdmemory).
+func IsAutosaveTarget(t Target) bool {
+	if strings.EqualFold(filepath.Base(t.File), "memory.dat") {
+		return true
+	}
+	if t.ZipEntry != "" {
+		norm := strings.ToLower(strings.ReplaceAll(t.ZipEntry, "\\", "/"))
+		if path.Base(norm) == "memory.dat" || strings.Contains(norm, "sdimg_sce_sdmemory") {
+			return true
+		}
+	}
+	return false
+}
 
 // Target represents either a direct file path or an entry inside a ZIP archive.
 type Target struct {
@@ -73,8 +92,12 @@ func ReadTarget(t Target) ([]byte, error) {
 }
 
 // WriteTarget backs up the target file (or ZIP archive) and atomically writes newData.
+// Refuses writes that would exceed AutosaveMaxJSAVSize (2,080,000 bytes) for memory.dat Autosaves.
 // Returns the backup path created.
 func WriteTarget(t Target, newData []byte) (string, error) {
+	if IsAutosaveTarget(t) && len(newData) > AutosaveMaxJSAVSize {
+		return "", fmt.Errorf("refusing to write %s: autosave size %d bytes exceeds safe maximum %d bytes (2 MiB PS5 slot limit)", t.Display(), len(newData), AutosaveMaxJSAVSize)
+	}
 	origFileBytes, err := os.ReadFile(t.File)
 	if err != nil {
 		return "", err

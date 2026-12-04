@@ -12,22 +12,25 @@ import (
 
 // Core GTA VI JSAV v3 block hashes (observed on real PS5 PPSA38500 & PPSA01547 saves).
 const (
-	BlockInventory    uint32 = 0xd3f59a5e
-	BlockStats        uint32 = 0x0635cbd9
-	BlockWorldClock   uint32 = 0x765fb4e3 // SimpleVariables
-	BlockWorldPersist uint32 = 0x5399d3f4 // Persistence clock mirror
-	BlockInitialSpawn uint32 = 0xec2a7ce9 // ScriptInitialSpawn (LastTimeOfDay + active character mirror)
-	BlockActivePed    uint32 = 0xe528fe31
-	BlockPlayer       uint32 = 0x22a87829
-	BlockLooks        uint32 = 0x9653b39d
-	BlockFogOfWar     uint32 = 0x6ac593ca
-	BlockChallenges   uint32 = 0x3000010d
-	BlockUnlockList0  uint32 = 0x6df5d2cf // Unlock list page 0 (36 of 62 cheats + tools)
-	BlockToolsUnlock  uint32 = 0x7f587594 // Unlock list page 1 (26 of 62 cheats incl. Super Jump + tools)
-	BlockVehPayloads  uint32 = 0x7e56d644
-	BlockVehTracking  uint32 = 0x39f9d084 // ScriptVehicleTracking
-	BlockPhone        uint32 = 0x96f1a1c3 // Phone apps bitfield ($0x13964c2c)
-	BlockLedger       uint32 = 0x6296c122
+	BlockInventory         uint32 = 0xd3f59a5e
+	BlockStats             uint32 = 0x0635cbd9
+	BlockWorldClock        uint32 = 0x765fb4e3 // SimpleVariables
+	BlockWorldPersist      uint32 = 0x5399d3f4 // Persistence clock mirror
+	BlockInitialSpawn      uint32 = 0xec2a7ce9 // ScriptInitialSpawn (LastTimeOfDay + active character mirror)
+	BlockActivePed         uint32 = 0xe528fe31
+	BlockPlayer            uint32 = 0x22a87829
+	BlockLooks             uint32 = 0x9653b39d
+	BlockFogOfWar          uint32 = 0x6ac593ca
+	BlockChallenges        uint32 = 0x3000010d
+	BlockUnlockList0       uint32 = 0x6df5d2cf // Unlock list page 0 (36 of 62 cheats + tools)
+	BlockToolsUnlock       uint32 = 0x7f587594 // Unlock list page 1 (26 of 62 cheats incl. Super Jump + tools)
+	BlockVehPayloads       uint32 = 0x7e56d644
+	BlockVehTracking       uint32 = 0x39f9d084 // ScriptVehicleTracking
+	BlockPhone             uint32 = 0x96f1a1c3 // Phone apps bitfield ($0x13964c2c)
+	BlockLedger            uint32 = 0x6296c122
+	BlockAmbientObjective  uint32 = 0x86572177 // ScriptAmbientObjective (Save Garage engine/garagetracker.py:47)
+	BlockContentPersistent uint32 = 0xc5c89169 // ScriptContentPersistent (Save Garage engine/garagetracker.py:49)
+	BlockGameCompletion    uint32 = 0x5299e475 // ScriptGameCompletion (Save Garage engine/tasks.py:11)
 
 	ItemMoneyCat        uint32 = 0x7c407083
 	ItemSPPlayer        uint32 = 0x48c58e62 // joaat("sp_player") — shared root UID between Lucia & Jason in normal saves (Save Garage engine/consumables.py:157)
@@ -56,22 +59,46 @@ const (
 	BankFullyHitFlags   int64 = 0x80680 // hit (0x80000) | fully hit (0x80) | registers (0x200) | safe (0x400)
 	PhoneAppsUnlockMask int64 = 8111    // Every app bit seen in played saves (unlocks Scooter Bros in Ch. 1)
 
-	MaxPocketCash    int64   = 20000
-	MaxHouseStash    int64   = 20000
-	MaxRainyDayFund  int64   = 1000000
-	MaxFamilySavings int64   = 2000000
-	MaxBankBalance   int64   = 999999999
-	MaxCheckingStack int64   = 1500000
-	MaxSafeHealth    float64 = 250.0
-	MaxGaragePhone   int     = 40
-	KnownFogTotal    int     = 889
-	GarageVehBitSet  int64   = 32 // 0x20: game-authentic garage VehicleBitSets (Save Garage engine/garage.py:287,323)
+	MaxPocketCash     int64   = 20000
+	MaxHouseStash     int64   = 20000
+	MaxRainyDayFund   int64   = 1000000
+	MaxFamilySavings  int64   = 2000000
+	MaxBankBalance    int64   = 999999999
+	MaxCheckingStack  int64   = 1500000
+	MaxSafeHealth     float64 = 250.0
+	MaxGaragePhone    int     = 40
+	KnownFogTotal     int     = 889
+	GarageVehBitSet   int64   = 32  // 0x20: game-authentic garage VehicleBitSets (Save Garage engine/garage.py:287,323)
+	MaxSafeBankStacks int     = 100 // Save Garage engine/money.py:95 (STACK_CAP; >100 extra stacks can freeze purchases, issue #21)
 )
+
+// CheckingBoxSpec defines one BuckMe checking money box in game fill order
+// (Save Garage engine/money.py:76-79: STANDARD 15k + SILVER 85k + GOLD 400k + BLACK 1.5M = $2,000,000).
+type CheckingBoxSpec struct {
+	BoxItem   uint32
+	MoneySlot uint32
+	Cap       int64
+}
+
+var KnownCheckingBoxes = []CheckingBoxSpec{
+	{BoxItem: 0x26457c8e, MoneySlot: 0x006854cf, Cap: 15000},
+	{BoxItem: 0x33894998, MoneySlot: 0x81cc2559, Cap: 85000},
+	{BoxItem: 0x00fc0216, MoneySlot: 0x9e5f7b71, Cap: 400000},
+	{BoxItem: 0xdb44180c, MoneySlot: 0x33aff5cf, Cap: 1500000},
+}
+
+// ForeignBankBoxHashes lists Family Savings big boxes that older editors placed under bank_checking
+// (non-spendable in BuckMe; Save Garage engine/money.py:63-65, 867-882).
+var ForeignBankBoxHashes = map[uint32]bool{
+	0xa61b8949: true, // 400,000 Family Savings box
+	0x6ab81283: true, // 500,000 Family Savings box
+	0x88e64edf: true, // 1,000,000 Family Savings box
+}
 
 var bankSlotCaps = map[uint32]int64{
 	0x006854cf: 15000,
 	0x81cc2559: 85000,
-	0x9e5f7b71: 123844,
+	0x9e5f7b71: 400000, // Save Garage engine/money.py:78 (GOLD tier: 15k+85k+400k=$500k; BLACK +1.5M=$2M)
 	0x33aff5cf: MaxCheckingStack,
 }
 

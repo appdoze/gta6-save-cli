@@ -24,16 +24,6 @@ var KnownVestGarmentHashes = map[uint32]bool{
 	0x6ef3077f: true, // unnamed vest at slotid_wardrobe_armor_torso (items.py:895)
 }
 
-// Non-clothing wardrobe slots excluded from UnlockOwnedItemsState15
-// (Save Garage engine/items.py:8-9, 20-22 & weaponunlocks.py:97-103).
-var excludedWardrobeUnlockSlots = map[uint32]bool{
-	SlotWardrobeArmorTorso:             true,
-	SlotLockerArmor01:                  true,
-	SlotLockerArmor02:                  true,
-	SlotLockerArmor03:                  true,
-	joaat.Hash("slotid_wardrobe_body"): true,
-}
-
 // WardrobeSummary inspects outfit / appearance slots inside Looks block 0x9653b39d.
 type WardrobeSummary struct {
 	File            string   `json:"file"`
@@ -108,11 +98,14 @@ func scanOutfitHiders(v any) []string {
 	return out
 }
 
-// UnlockOwnedItemsState15 raises ONLY owned clothes (wardrobe table 4 $0x9098d12e) and owned
-// weapon styles/variants (direct kit children of weapons in table 3 $0xc500ddf4) whose entry in
-// unlock list blocks 0x6df5d2cf / 0x7f587594 is currently at state == 0 up to state 15.
-// Never touches hair, makeup, nail polish, grillz, tattoos, money, consumables, or other main-list items.
-// Source: Save Garage engine/items.py:20-22 & engine/weaponunlocks.py:97-103, 133-168.
+// UnlockOwnedItemsState15 raises ONLY items on Save Garage's verified allowlists
+// (saveGarageClothingHashes from engine/itemcatalog.py kind=="clothing", and
+// saveGarageVariantKitHashes from engine/weaponunlocks.py VARIANT_KITS):
+//   - owned weapon variants: state | 15 (whenever state | 15 != state)
+//   - owned garments: 0 -> 15 (only when state == 0; leaves 14/31 untouched)
+//
+// Never touches body items ("Male"/"Female"), weapon parts, hair, makeup, nail polish, grillz, or tattoos.
+// Source: Save Garage engine/weaponunlocks.py:97-103, 133-168.
 func UnlockOwnedItemsState15(raw []byte) ([]byte, []string, error) {
 	c, err := jsav.Parse(raw)
 	if err != nil {
@@ -123,68 +116,65 @@ func UnlockOwnedItemsState15(raw []byte) ([]byte, []string, error) {
 		return nil, nil, fmt.Errorf("inventory block 0xd3f59a5e missing")
 	}
 	containers, _ := inv["$0x789bdd41"].([]any)
-	eligible := map[uint32]bool{}
+	ownedGarments := map[uint32]bool{}
+	ownedVariants := map[uint32]bool{}
 
 	for invIdx := 0; invIdx < len(containers) && invIdx < 2; invIdx++ {
 		cm, ok := containers[invIdx].(map[string]any)
 		if !ok {
 			continue
 		}
-
-		// 1. Clothes live in wardrobe table 4 ($0x9098d12e), never in main list ($0xfc8f2620) where
-		// shop-risky cosmetics (hair, makeup, nail polish, grillz, tattoos) sit (Save Garage engine/items.py:20-22).
-		if wsub, okW := cm["$0x9098d12e"].(map[string]any); okW {
-			wItems := extractUint32Data(wsub["$0xbe8e255c"])
-			wSlots := extractUint32Data(wsub["$0x12ae4287"])
-			for i, h := range wItems {
-				if h == 0 || KnownVestGarmentHashes[h] {
+		// Match Save Garage engine/weaponunlocks.py:146: check owned item hashes across all 5 tables against
+		// the exact VARIANT_KITS and GARMENTS allowlists.
+		for _, tkey := range inventoryTableKeys {
+			sub, okS := cm[tkey].(map[string]any)
+			if !okS {
+				continue
+			}
+			for _, h := range extractUint32Data(sub["$0xbe8e255c"]) {
+				if h == 0 {
 					continue
 				}
-				if i < len(wSlots) && excludedWardrobeUnlockSlots[wSlots[i]] {
-					continue
-				}
-				eligible[h] = true
-			}
-		}
-
-		// 2. Weapon styles / variant kits sit in main list ($0xfc8f2620) directly parented to a weapon
-		// row in weapons table 3 ($0xc500ddf4) (Save Garage engine/items.py:28-29 & weaponunlocks.py:26-37).
-		reg := extractInt64Data(cm["$0xd558e4da"])
-		wepUIDs := map[uint64]bool{}
-		if wepSub, okG := cm["$0xc500ddf4"].(map[string]any); okG {
-			for _, u := range extractInt64Data(wepSub["$0xb4bfeab1"]) {
-				if u != 0 {
-					wepUIDs[uint64(u)] = true
-				}
-			}
-		}
-		if len(wepUIDs) > 0 && len(reg) > 0 {
-			if msub, okM := cm["$0xfc8f2620"].(map[string]any); okM {
-				mItems := extractUint32Data(msub["$0xbe8e255c"])
-				mSlots := extractUint32Data(msub["$0x12ae4287"])
-				mParents := extractInt64Data(msub["$0xc5730137"])
-				n := min3(len(mItems), len(mSlots), len(mParents))
-				for i := 0; i < n; i++ {
-					if mItems[i] == 0 || mSlots[i] == SlotAmmo {
-						continue
-					}
-					p := mParents[i]
-					if p >= 0 && int(p) < len(reg) && wepUIDs[uint64(reg[p])] {
-						eligible[mItems[i]] = true
-					}
+				if saveGarageVariantKitHashes[h] {
+					ownedVariants[h] = true
+				} else if saveGarageClothingHashes[h] {
+					ownedGarments[h] = true
 				}
 			}
 		}
 	}
 
-	if len(eligible) == 0 {
-		return raw, []string{"no owned clothes or weapon variants found"}, nil
+	if len(ownedGarments) == 0 && len(ownedVariants) == 0 {
+		return raw, []string{"no owned Save Garage garments or weapon variants found"}, nil
 	}
-	hashes := make([]uint32, 0, len(eligible))
-	for h := range eligible {
-		hashes = append(hashes, h)
+
+	cur := raw
+	var actions []string
+	if len(ownedVariants) > 0 {
+		vHashes := make([]uint32, 0, len(ownedVariants))
+		for h := range ownedVariants {
+			vHashes = append(vHashes, h)
+		}
+		var vActs []string
+		cur, vActs, err = SetUnlockListStateMask(cur, vHashes, 15, false, "owned weapon variants state |= 15")
+		if err != nil {
+			return nil, nil, err
+		}
+		actions = append(actions, vActs...)
 	}
-	return SetUnlockListStateMask(raw, hashes, 15, true, "owned garments/variants state 0->15")
+	if len(ownedGarments) > 0 {
+		gHashes := make([]uint32, 0, len(ownedGarments))
+		for h := range ownedGarments {
+			gHashes = append(gHashes, h)
+		}
+		var gActs []string
+		cur, gActs, err = SetUnlockListStateMask(cur, gHashes, 15, true, "owned garments state 0->15")
+		if err != nil {
+			return nil, nil, err
+		}
+		actions = append(actions, gActs...)
+	}
+	return cur, actions, nil
 }
 
 // ResetBodyArmourVest implements the PS5-confirmed Save Garage #95 vest-color fix:

@@ -33,7 +33,7 @@ type Config struct {
 	AllowLAN     bool   // if false (default), refuse any HTTP Host header that is not localhost / 127.0.0.1 / ::1
 }
 
-// Server serves the unified 7-source GTA VI catalog + save inspection/edit JSON API.
+// Server serves the unified GTA VI community catalog + save inspection/edit JSON API.
 type Server struct {
 	cfg    Config
 	mu     sync.RWMutex
@@ -559,7 +559,7 @@ func (s *Server) handleSaveInspect(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	// Enrich vehicle names from synced 7-source catalog!
+	// Enrich vehicle names from synced community catalog!
 	cat := s.getCat()
 	for i := range rep.Inventory.Vehicles {
 		if h, err := joaat.ParseHash(rep.Inventory.Vehicles[i].ModelHash); err == nil {

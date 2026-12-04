@@ -14,6 +14,20 @@ type Span struct {
 	End   int
 }
 
+// FindJSONValueSpan locates the byte span [Start, End) of a dot-separated JSON path
+// (object keys and array indices) inside raw UTF-8 JSON bytes.
+func FindJSONValueSpan(body []byte, dotPath string) (Span, error) {
+	if dotPath == "" {
+		pos := skipWS(body, 0)
+		end, err := scanJSONValueEnd(body, pos)
+		if err != nil {
+			return Span{}, err
+		}
+		return Span{Start: pos, End: end}, nil
+	}
+	return locatePathSpan(body, strings.Split(dotPath, "."))
+}
+
 // GetJSONPath extracts the formatted value at a dot-separated JSON path (supporting object keys and array indices).
 func GetJSONPath(body []byte, dotPath string) (string, error) {
 	if dotPath == "" {

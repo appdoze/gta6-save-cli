@@ -1,7 +1,9 @@
 package gta6
 
 import (
+	"encoding/json"
 	"fmt"
+	"sort"
 
 	"gta6-save-cli/internal/joaat"
 	"gta6-save-cli/internal/jsav"
@@ -17,6 +19,8 @@ const (
 	statFallbackSavings  = int64(275) // moneyownednowsavings
 )
 
+var itemBankChecking = joaat.Hash("bank_checking")
+
 // MoneyEdit specifies optional cap-aware money updates. Nil fields are left untouched.
 type MoneyEdit struct {
 	LuciaCash      *int64
@@ -26,6 +30,7 @@ type MoneyEdit struct {
 	HouseStash     *int64 // 0..20,000 (cash child under 0xf03af3b9 / property_storage)
 	RainyDayFund   *int64 // 0..1,000,000 (cash child under 0x809f0363 / property_storage)
 	ClearCheatFlag bool   // Clears SimpleVariables 0x765fb4e3 -> $0xa3808255 (moneyCheated) to 0
+	MakeSpendable  bool   // R3: strips excess extra bank stacks & foreign checking boxes, fills normal checking boxes (up to $2,000,000)
 	MaxAll         bool
 	ForceFrozen    bool
 }
@@ -38,10 +43,12 @@ type moneyDelta struct {
 
 // EditMoney surgically updates money amounts inside Inventory block 0xd3f59a5e
 // AND keeps the game's mirrors in sync:
+//   - R2: adds a currency_cash row under any empty checking box (e.g. 0xdb44180c $1,500,000 box) when filling bank
+//   - R3: when MakeSpendable is true, removes excess non-spendable extra stacks & foreign boxes and refills normal checking boxes
 //   - Stats block 0x0635cbd9 ($0x97232209): stats 262 (bank), 265 (pocket), 274 (combined), 275 (savings), 266 (stash)
 //   - Ledger block 0x6296c122 ($0x45a134ec): last checking ($0x1e1e8a08) and savings ($0xf4a14422) entries
 //
-// Source: Save Garage engine/money.py:33-37, 118-129, 538-571, 920-1057.
+// Source: Save Garage engine/money.py:33-37, 66-95, 118-129, 538-571, 603-676, 773-1057.
 func EditMoney(raw []byte, req MoneyEdit) ([]byte, []string, error) {
 	c, err := jsav.Parse(raw)
 	if err != nil {
@@ -59,7 +66,7 @@ func EditMoney(raw []byte, req MoneyEdit) ([]byte, []string, error) {
 	var curMon MoneySummary
 	var dummyInv InventoryInfo
 	parseInventory(inv, nil, false, &curMon, &dummyInv)
-	if curMon.FrozenAccount && !req.ForceFrozen && (req.Bank != nil || req.MaxAll) {
+	if curMon.FrozenAccount && !req.ForceFrozen && (req.Bank != nil || req.MaxAll || req.MakeSpendable) {
 		return nil, nil, fmt.Errorf("save has an early-story frozen bank account (0xb26ad4a1); pass --force-frozen to override")
 	}
 
@@ -75,8 +82,49 @@ func EditMoney(raw []byte, req MoneyEdit) ([]byte, []string, error) {
 		stashDelta moneyDelta
 	)
 
-	// Helper to edit $0xe3fead7a.$data inside inv[invIdx].$0xfc8f2620
-	updateContainer := func(invIdx int, wantCash *int64, wantBank *int64, wantSav *int64, maxAll bool) error {
+	// R3: If MakeSpendable is requested, strip extra checking stacks and any foreign Family Savings boxes
+	// from inv[0] FIRST (compacting $0xfc8f2620, $0xabb1e011, $0xd558e4da, and $0xc5730137 across all 5 tables),
+	// then re-decode inv so subsequent box-filling sees the exact compacted rows!
+	preSpendOldBank := curMon.Bank
+	strippedStacks := 0
+	if req.MakeSpendable {
+		nextBlk, removedCount, stripErr := stripExcessBankStacks(ent, curBlk, inv)
+		if stripErr != nil {
+			return nil, nil, stripErr
+		}
+		if removedCount > 0 {
+			curBlk = nextBlk
+			strippedStacks = removedCount
+			actions = append(actions, fmt.Sprintf("removed %d non-spendable extra bank stack / foreign box row(s)", removedCount))
+			// Re-decode updated Inventory block for subsequent edits
+			dec, dErr := decodeInventoryBlockMap(curBlk)
+			if dErr != nil {
+				return nil, nil, dErr
+			}
+			inv = dec
+			containers, _ = inv["$0x789bdd41"].([]any)
+		}
+	}
+
+	// Collect all existing UIDs across both inventories for R2 empty-box row insertion
+	usedUIDs := collectAllInventoryUIDs(inv)
+	var nextUID int64 = 2000000000000
+	for u := range usedUIDs {
+		if int64(u) > nextUID {
+			nextUID = int64(u)
+		}
+	}
+	allocUID := func() int64 {
+		nextUID++
+		for usedUIDs[uint64(nextUID)] {
+			nextUID++
+		}
+		usedUIDs[uint64(nextUID)] = true
+		return nextUID
+	}
+
+	// Helper to edit $0xe3fead7a (and insert missing checking-box rows for R2) inside inv[invIdx].$0xfc8f2620
+	updateContainer := func(invIdx int, wantCash *int64, wantBank *int64, wantSav *int64, maxAll bool, makeSpendable bool) error {
 		if invIdx >= len(containers) {
 			return nil
 		}
@@ -88,11 +136,34 @@ func EditMoney(raw []byte, req MoneyEdit) ([]byte, []string, error) {
 		if !ok {
 			return nil
 		}
+		uids := extractInt64Data(sub["$0xb4bfeab1"])
+		parents := extractInt64Data(sub["$0xc5730137"])
 		items := extractUint32Data(sub["$0xbe8e255c"])
 		slots := extractUint32Data(sub["$0x12ae4287"])
 		amts := extractInt64Data(sub["$0xe3fead7a"])
+		reg := extractInt64Data(cm["$0xd558e4da"])
 		n := min3(len(items), len(slots), len(amts))
-		changed := false
+		changedQty := false
+
+		type newBankRow struct {
+			uid       int64
+			parentIdx int64
+			slot      uint32
+			amt       int64
+		}
+		var inserts []newBankRow
+		regChanged := false
+
+		ensureParentIdx := func(boxUID int64) int64 {
+			for idx, g := range reg {
+				if g == boxUID {
+					return int64(idx)
+				}
+			}
+			reg = append(reg, boxUID)
+			regChanged = true
+			return int64(len(reg) - 1)
+		}
 
 		// Pocket cash
 		if wantCash != nil || maxAll {
@@ -121,7 +192,7 @@ func EditMoney(raw []byte, req MoneyEdit) ([]byte, []string, error) {
 					}
 					if amts[r] != set {
 						amts[r] = set
-						changed = true
+						changedQty = true
 						rowChanged = true
 					}
 					rem -= set
@@ -179,7 +250,7 @@ func EditMoney(raw []byte, req MoneyEdit) ([]byte, []string, error) {
 					}
 					if amts[r] != set {
 						amts[r] = set
-						changed = true
+						changedQty = true
 						rowChanged = true
 					}
 					rem -= set
@@ -192,58 +263,208 @@ func EditMoney(raw []byte, req MoneyEdit) ([]byte, []string, error) {
 			}
 		}
 
-		// Bank / Checking (inv[0] only) — preserve existing higher per-row balance so --max never lowers a save's bank!
-		if invIdx == 0 && (wantBank != nil || maxAll) {
-			var bankRows []int
-			rowCaps := make(map[int]int64)
-			var maxCap int64
-			var oldTotal int64
-			for i := 0; i < n; i++ {
-				if items[i] == ItemMoneyCat && bankSlotCaps[slots[i]] > 0 {
-					bankRows = append(bankRows, i)
-					oldTotal += amts[i]
-					cBox := bankSlotCaps[slots[i]]
-					if amts[i] > cBox {
-						cBox = amts[i]
+		// Bank / Checking (inv[0] only) — R2 (fill empty checking boxes by adding currency_cash rows) & R3 (MakeSpendable)
+		if invIdx == 0 && (wantBank != nil || maxAll || makeSpendable) {
+			type boxState struct {
+				spec      CheckingBoxSpec
+				boxRow    int
+				boxUID    int64
+				childRows []int
+				capFirst  int64
+			}
+			var foundBoxes []boxState
+			if len(uids) >= n && len(parents) >= n && len(reg) > 0 {
+				for _, spec := range KnownCheckingBoxes {
+					boxRow := -1
+					for i := 0; i < n; i++ {
+						if items[i] == spec.BoxItem {
+							boxRow = i
+							break
+						}
 					}
-					rowCaps[i] = cBox
-					maxCap += cBox
+					if boxRow < 0 {
+						continue
+					}
+					bUID := uids[boxRow]
+					var children []int
+					for i := 0; i < n; i++ {
+						if items[i] != ItemMoneyCat {
+							continue
+						}
+						p := parents[i]
+						if p >= 0 && int(p) < len(reg) && reg[p] == bUID {
+							children = append(children, i)
+						}
+					}
+					cFirst := spec.Cap
+					if len(children) > 0 && amts[children[0]] > cFirst && !makeSpendable {
+						cFirst = amts[children[0]]
+					}
+					foundBoxes = append(foundBoxes, boxState{
+						spec:      spec,
+						boxRow:    boxRow,
+						boxUID:    bUID,
+						childRows: children,
+						capFirst:  cFirst,
+					})
 				}
 			}
-			if maxCap > MaxBankBalance {
-				maxCap = MaxBankBalance
-			}
-			target := maxCap
-			if wantBank != nil {
-				target = *wantBank
-			}
-			if target < 0 || target > MaxBankBalance {
-				return fmt.Errorf("bank balance %d out of safe bounds 0..%d", target, MaxBankBalance)
-			}
-			if len(bankRows) > 0 {
-				actualCap := maxCap
-				if target > actualCap {
-					target = actualCap
+
+			if len(foundBoxes) > 0 {
+				// Real PS5 checking-box layout (Save Garage engine/money.py:76-79, 650-676)
+				var ownCap int64
+				var oldTotal int64
+				var extraRows []int
+				for _, b := range foundBoxes {
+					ownCap += b.capFirst
+					for ci, r := range b.childRows {
+						oldTotal += amts[r]
+						if ci > 0 {
+							extraRows = append(extraRows, r)
+						}
+					}
 				}
+				if makeSpendable && strippedStacks > 0 {
+					oldTotal = preSpendOldBank
+				}
+				maxCap := ownCap
+				if !makeSpendable {
+					for _, r := range extraRows {
+						if amts[r] > 0 {
+							maxCap += amts[r]
+						}
+					}
+				}
+				if maxCap > MaxBankBalance {
+					maxCap = MaxBankBalance
+				}
+
+				target := ownCap
+				if !makeSpendable && maxAll && maxCap > target {
+					target = maxCap
+				}
+				if wantBank != nil {
+					target = *wantBank
+				}
+				if target < 0 || target > MaxBankBalance {
+					return fmt.Errorf("bank balance %d out of safe bounds 0..%d", target, MaxBankBalance)
+				}
+				limit := maxCap
+				if makeSpendable {
+					limit = ownCap
+				}
+				if target > limit {
+					target = limit
+				}
+
 				rem := target
-				rowChanged := false
-				for _, r := range bankRows {
-					capBox := rowCaps[r]
+				rowChanged := strippedStacks > 0
+				addedBoxes := 0
+				for _, b := range foundBoxes {
 					set := rem
-					if set > capBox {
-						set = capBox
-					}
-					if amts[r] != set {
-						amts[r] = set
-						changed = true
-						rowChanged = true
+					if set > b.capFirst {
+						set = b.capFirst
 					}
 					rem -= set
+					if len(b.childRows) > 0 {
+						r0 := b.childRows[0]
+						if amts[r0] != set {
+							amts[r0] = set
+							changedQty = true
+							rowChanged = true
+						}
+					} else if set > 0 {
+						// R2: Empty checking box — add a currency_cash row under this box's GUID (Save Garage engine/money.py:665-671)
+						pIdx := ensureParentIdx(b.boxUID)
+						inserts = append(inserts, newBankRow{
+							uid:       allocUID(),
+							parentIdx: pIdx,
+							slot:      b.spec.MoneySlot,
+							amt:       set,
+						})
+						addedBoxes++
+						rowChanged = true
+					}
+				}
+				// Distribute any remaining amount across existing extra stack rows (or zero them when target <= ownCap)
+				for _, r := range extraRows {
+					capR := amts[r]
+					if capR < 85000 {
+						capR = 85000
+					}
+					set := rem
+					if set > capR {
+						set = capR
+					}
+					rem -= set
+					if amts[r] != set {
+						amts[r] = set
+						changedQty = true
+						rowChanged = true
+					}
 				}
 				newTotal := target - rem
 				if rowChanged || newTotal != oldTotal {
 					bankDelta = moneyDelta{changed: true, oldVal: oldTotal, newVal: newTotal}
-					actions = append(actions, fmt.Sprintf("Bank balance -> $%d (across %d checking stacks, existing capacity $%d)", newTotal, len(bankRows), actualCap))
+					if addedBoxes > 0 {
+						actions = append(actions, fmt.Sprintf("Bank balance -> $%d (across %d checking boxes, populated %d empty box(es), cap $%d)", newTotal, len(foundBoxes), addedBoxes, limit))
+					} else {
+						actions = append(actions, fmt.Sprintf("Bank balance -> $%d (across %d checking boxes, spendable cap $%d)", newTotal, len(foundBoxes), limit))
+					}
+				}
+			} else {
+				// Fallback for simplified synthetic saves without explicit checking box parent rows
+				var bankRows []int
+				rowCaps := make(map[int]int64)
+				var maxCap int64
+				var oldTotal int64
+				for i := 0; i < n; i++ {
+					if items[i] == ItemMoneyCat && bankSlotCaps[slots[i]] > 0 {
+						bankRows = append(bankRows, i)
+						oldTotal += amts[i]
+						cBox := bankSlotCaps[slots[i]]
+						if amts[i] > cBox {
+							cBox = amts[i]
+						}
+						rowCaps[i] = cBox
+						maxCap += cBox
+					}
+				}
+				if maxCap > MaxBankBalance {
+					maxCap = MaxBankBalance
+				}
+				target := maxCap
+				if wantBank != nil {
+					target = *wantBank
+				}
+				if target < 0 || target > MaxBankBalance {
+					return fmt.Errorf("bank balance %d out of safe bounds 0..%d", target, MaxBankBalance)
+				}
+				if len(bankRows) > 0 {
+					actualCap := maxCap
+					if target > actualCap {
+						target = actualCap
+					}
+					rem := target
+					rowChanged := false
+					for _, r := range bankRows {
+						capBox := rowCaps[r]
+						set := rem
+						if set > capBox {
+							set = capBox
+						}
+						if amts[r] != set {
+							amts[r] = set
+							changedQty = true
+							rowChanged = true
+						}
+						rem -= set
+					}
+					newTotal := target - rem
+					if rowChanged || newTotal != oldTotal {
+						bankDelta = moneyDelta{changed: true, oldVal: oldTotal, newVal: newTotal}
+						actions = append(actions, fmt.Sprintf("Bank balance -> $%d (across %d checking stacks, existing capacity $%d)", newTotal, len(bankRows), actualCap))
+					}
 				}
 			}
 		}
@@ -256,9 +477,6 @@ func EditMoney(raw []byte, req MoneyEdit) ([]byte, []string, error) {
 			if *want < 0 || *want > capAmt {
 				return fmt.Errorf("%s %d out of safe bounds 0..%d", label, *want, capAmt)
 			}
-			reg := extractInt64Data(cm["$0xd558e4da"])
-			uids := extractInt64Data(sub["$0xb4bfeab1"])
-			parents := extractInt64Data(sub["$0xc5730137"])
 			if len(reg) == 0 || len(uids) == 0 || len(parents) == 0 {
 				return nil
 			}
@@ -280,7 +498,7 @@ func EditMoney(raw []byte, req MoneyEdit) ([]byte, []string, error) {
 					oldAmt := amts[i]
 					if oldAmt != *want {
 						amts[i] = *want
-						changed = true
+						changedQty = true
 						if trackStash {
 							stashDelta = moneyDelta{changed: true, oldVal: oldAmt, newVal: *want}
 						}
@@ -298,8 +516,112 @@ func EditMoney(raw []byte, req MoneyEdit) ([]byte, []string, error) {
 			return err
 		}
 
-		if changed {
-			path := jsav.ExpandBlockPath(ent, curBlk, fmt.Sprintf("$0x789bdd41.%d.$0xfc8f2620.$0xe3fead7a.$data", invIdx))
+		// Persist any newly added checking-box rows (R2) + quantity edits
+		prefix := fmt.Sprintf("$0x789bdd41.%d.$0xfc8f2620", invIdx)
+		if len(inserts) > 0 {
+			oldLen := len(uids)
+			for _, nr := range inserts {
+				uids = append(uids, nr.uid)
+				parents = append(parents, nr.parentIdx)
+				items = append(items, ItemMoneyCat)
+				slots = append(slots, nr.slot)
+				amts = append(amts, nr.amt)
+			}
+			added := len(inserts)
+			if regChanged {
+				regPath := fmt.Sprintf("$0x789bdd41.%d.$0xd558e4da.$data", invIdx)
+				if _, isArr := cm["$0xd558e4da"].([]any); isArr {
+					regPath = fmt.Sprintf("$0x789bdd41.%d.$0xd558e4da", invIdx)
+				}
+				rp := jsav.ExpandBlockPath(ent, curBlk, regPath)
+				curBlk, _, _, err = jsav.EditJSONPath(curBlk, rp, formatInt64ArrayJSON(reg), false)
+				if err != nil {
+					return fmt.Errorf("update parent register inv[%d]: %w", invIdx, err)
+				}
+			}
+			keys := make([]string, 0, len(sub))
+			for k := range sub {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				switch k {
+				case "$0xb4bfeab1":
+					p := jsav.ExpandBlockPath(ent, curBlk, prefix+".$0xb4bfeab1.$data")
+					curBlk, _, _, err = jsav.EditJSONPath(curBlk, p, formatInt64ArrayJSON(uids), false)
+				case "$0xc5730137":
+					p := jsav.ExpandBlockPath(ent, curBlk, prefix+".$0xc5730137.$data")
+					curBlk, _, _, err = jsav.EditJSONPath(curBlk, p, formatInt64ArrayJSON(parents), false)
+				case "$0xbe8e255c":
+					p := jsav.ExpandBlockPath(ent, curBlk, prefix+".$0xbe8e255c.$data")
+					curBlk, _, _, err = jsav.EditJSONPath(curBlk, p, formatUint32ArrayJSON(items), false)
+				case "$0x12ae4287":
+					p := jsav.ExpandBlockPath(ent, curBlk, prefix+".$0x12ae4287.$data")
+					curBlk, _, _, err = jsav.EditJSONPath(curBlk, p, formatUint32ArrayJSON(slots), false)
+				case "$0xe3fead7a":
+					p := jsav.ExpandBlockPath(ent, curBlk, prefix+".$0xe3fead7a.$data")
+					curBlk, _, _, err = jsav.EditJSONPath(curBlk, p, formatInt64ArrayJSON(amts), false)
+				default:
+					if rawArr, isRaw := sub[k].([]any); isRaw && len(rawArr) == oldLen {
+						nextArr := make([]any, 0, oldLen+added)
+						nextArr = append(nextArr, rawArr...)
+						for j := 0; j < added; j++ {
+							nextArr = append(nextArr, false)
+						}
+						enc, mErr := json.Marshal(nextArr)
+						if mErr != nil {
+							return mErr
+						}
+						p := jsav.ExpandBlockPath(ent, curBlk, prefix+"."+k)
+						curBlk, _, _, err = jsav.EditJSONPath(curBlk, p, string(enc), false)
+					} else if colMap, isMap := sub[k].(map[string]any); isMap {
+						arr, okArr := colMap["$data"].([]any)
+						if !okArr || len(arr) != oldLen {
+							continue
+						}
+						content, _ := colMap["$content"].(string)
+						var repJSON string
+						if content == "float_array" {
+							vals := extractFloat64Data(colMap)
+							for j := 0; j < added; j++ {
+								vals = append(vals, 0)
+							}
+							repJSON = formatFloat64ArrayJSON(vals)
+						} else {
+							vals := extractInt64Data(colMap)
+							for j := 0; j < added; j++ {
+								vals = append(vals, 0)
+							}
+							repJSON = formatInt64ArrayJSON(vals)
+						}
+						p := jsav.ExpandBlockPath(ent, curBlk, prefix+"."+k+".$data")
+						curBlk, _, _, err = jsav.EditJSONPath(curBlk, p, repJSON, false)
+					}
+				}
+				if err != nil {
+					return fmt.Errorf("insert bank row inv[%d] col %s: %w", invIdx, k, err)
+				}
+			}
+			// Register every newly inserted row in $0xabb1e011 as (row << 4) | 1
+			if idxNode, hasIdx := cm["$0xabb1e011"]; hasIdx {
+				oldIdx := extractInt64Data(idxNode)
+				newIdx := make([]int64, 0, len(oldIdx)+added)
+				newIdx = append(newIdx, oldIdx...)
+				for j := 0; j < added; j++ {
+					newIdx = append(newIdx, (int64(oldLen+j)<<4)|1)
+				}
+				idxPath := fmt.Sprintf("$0x789bdd41.%d.$0xabb1e011.$data", invIdx)
+				if _, isArr := idxNode.([]any); isArr {
+					idxPath = fmt.Sprintf("$0x789bdd41.%d.$0xabb1e011", invIdx)
+				}
+				p := jsav.ExpandBlockPath(ent, curBlk, idxPath)
+				curBlk, _, _, err = jsav.EditJSONPath(curBlk, p, formatInt64ArrayJSON(newIdx), false)
+				if err != nil {
+					return fmt.Errorf("insert bank row inv[%d] $0xabb1e011: %w", invIdx, err)
+				}
+			}
+		} else if changedQty {
+			path := jsav.ExpandBlockPath(ent, curBlk, prefix+".$0xe3fead7a.$data")
 			nextBlk, _, _, err := jsav.EditJSONPath(curBlk, path, formatInt64ArrayJSON(amts), false)
 			if err != nil {
 				return fmt.Errorf("update money array inv[%d]: %w", invIdx, err)
@@ -309,10 +631,10 @@ func EditMoney(raw []byte, req MoneyEdit) ([]byte, []string, error) {
 		return nil
 	}
 
-	if err := updateContainer(0, req.LuciaCash, req.Bank, req.FamilySavings, req.MaxAll); err != nil {
+	if err := updateContainer(0, req.LuciaCash, req.Bank, req.FamilySavings, req.MaxAll, req.MakeSpendable); err != nil {
 		return nil, nil, err
 	}
-	if err := updateContainer(1, req.JasonCash, nil, nil, req.MaxAll); err != nil {
+	if err := updateContainer(1, req.JasonCash, nil, nil, req.MaxAll, false); err != nil {
 		return nil, nil, err
 	}
 
@@ -322,11 +644,10 @@ func EditMoney(raw []byte, req MoneyEdit) ([]byte, []string, error) {
 	}
 
 	// G6: Sync Stats block 0x0635cbd9 ($0x97232209) mirrors: 262 (bank), 265 (pocket), 274 (combined), 275 (savings), 266 (stash)
-	// Source: Save Garage engine/money.py:118-123, 538-546, 920-1057.
 	if bankDelta.changed || savDelta.changed || cashDelta[0].changed || cashDelta[1].changed || stashDelta.changed {
 		if statsBytes, hasStats := c.BlockBytes(BlockStats); hasStats {
 			if statsBody, okS, _ := c.DecodeBlock(BlockStats); okS && statsBody != nil {
-				updatedStats, statNotes, sErr := syncMoneyStats(c, statsBytes, statsBody, bankDelta, savDelta, cashDelta, stashDelta)
+				updatedStats, statNotes, sErr := syncMoneyStats(c, statsBytes, statsBody, bankDelta, savDelta, cashDelta, stashDelta, req.MakeSpendable)
 				if sErr != nil {
 					return nil, nil, sErr
 				}
@@ -337,7 +658,6 @@ func EditMoney(raw []byte, req MoneyEdit) ([]byte, []string, error) {
 			}
 		}
 		// G6: Sync Ledger block 0x6296c122 ($0x45a134ec) last checking ($0x1e1e8a08) & savings ($0xf4a14422) entries
-		// Source: Save Garage engine/money.py:128-129, 550-571, 1005-1036.
 		if bankDelta.changed || savDelta.changed {
 			if ledBytes, hasLed := c.BlockBytes(BlockLedger); hasLed {
 				if ledBody, okL, _ := c.DecodeBlock(BlockLedger); okL && ledBody != nil {
@@ -386,6 +706,296 @@ func EditMoney(raw []byte, req MoneyEdit) ([]byte, []string, error) {
 	return rebuilt, actions, nil
 }
 
+func decodeInventoryBlockMap(blkBytes []byte) (map[string]any, error) {
+	raw, err := decodeRawJSONMap(blkBytes)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range raw {
+		if outer, ok := v.(map[string]any); ok {
+			if inner, okI := outer["$0xd3f59a5e"].(map[string]any); okI {
+				return inner, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("inventory payload missing $0xd3f59a5e")
+}
+
+// stripExcessBankStacks implements R3: removes all extra currency_cash rows beyond the first row
+// of each checking box AND removes any foreign Family Savings boxes placed under bank_checking,
+// compacting $0xfc8f2620, $0xabb1e011, $0xd558e4da, and renumbering $0xc5730137 across all 5 tables
+// (Save Garage engine/money.py:773-882).
+func stripExcessBankStacks(ent jsav.BlockEntry, blkBytes []byte, inv map[string]any) ([]byte, int, error) {
+	containers, _ := inv["$0x789bdd41"].([]any)
+	if len(containers) == 0 {
+		return blkBytes, 0, nil
+	}
+	inv0, ok := containers[0].(map[string]any)
+	if !ok {
+		return blkBytes, 0, nil
+	}
+	sub, ok := inv0["$0xfc8f2620"].(map[string]any)
+	if !ok {
+		return blkBytes, 0, nil
+	}
+	reg := extractInt64Data(inv0["$0xd558e4da"])
+	uids := extractInt64Data(sub["$0xb4bfeab1"])
+	parents := extractInt64Data(sub["$0xc5730137"])
+	items := extractUint32Data(sub["$0xbe8e255c"])
+	n := min3(len(uids), len(parents), len(items))
+	if n == 0 || len(reg) == 0 {
+		return blkBytes, 0, nil
+	}
+
+	// Find bank_checking GUID (if present) and all checking boxes + any foreign boxes under bank_checking
+	checkingAcctUIDs := map[uint64]bool{}
+	for i := 0; i < n; i++ {
+		if items[i] == itemBankChecking {
+			checkingAcctUIDs[uint64(uids[i])] = true
+		}
+	}
+	ownBoxUIDs := map[uint64]bool{}
+	for _, spec := range KnownCheckingBoxes {
+		for i := 0; i < n; i++ {
+			if items[i] == spec.BoxItem {
+				ownBoxUIDs[uint64(uids[i])] = true
+			}
+		}
+	}
+
+	delSet := map[int]bool{}
+	deletedUIDs := map[uint64]bool{}
+
+	// 1. Mark all extra money rows after the first row under each checking box
+	seenFirst := map[uint64]bool{}
+	for i := 0; i < n; i++ {
+		if items[i] != ItemMoneyCat {
+			continue
+		}
+		p := parents[i]
+		if p < 0 || int(p) >= len(reg) {
+			continue
+		}
+		pUID := uint64(reg[p])
+		if !ownBoxUIDs[pUID] {
+			continue
+		}
+		if !seenFirst[pUID] {
+			seenFirst[pUID] = true
+			continue
+		}
+		delSet[i] = true
+		deletedUIDs[uint64(uids[i])] = true
+	}
+
+	// 2. Mark any foreign Family Savings boxes placed under bank_checking and their money children
+	foreignBoxUIDs := map[uint64]bool{}
+	if len(checkingAcctUIDs) > 0 {
+		for i := 0; i < n; i++ {
+			if !ForeignBankBoxHashes[items[i]] {
+				continue
+			}
+			p := parents[i]
+			if p >= 0 && int(p) < len(reg) && checkingAcctUIDs[uint64(reg[p])] {
+				delSet[i] = true
+				deletedUIDs[uint64(uids[i])] = true
+				foreignBoxUIDs[uint64(uids[i])] = true
+			}
+		}
+		if len(foreignBoxUIDs) > 0 {
+			for i := 0; i < n; i++ {
+				p := parents[i]
+				if p >= 0 && int(p) < len(reg) && foreignBoxUIDs[uint64(reg[p])] {
+					delSet[i] = true
+					deletedUIDs[uint64(uids[i])] = true
+				}
+			}
+		}
+	}
+
+	if len(delSet) == 0 {
+		return blkBytes, 0, nil
+	}
+
+	cur := blkBytes
+	rowCount := len(uids)
+	keys := make([]string, 0, len(sub))
+	for k := range sub {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var err error
+	for _, k := range keys {
+		if rawArr, isRaw := sub[k].([]any); isRaw && len(rawArr) == rowCount {
+			kept := make([]any, 0, rowCount-len(delSet))
+			for i, elem := range rawArr {
+				if !delSet[i] {
+					kept = append(kept, elem)
+				}
+			}
+			enc, mErr := json.Marshal(kept)
+			if mErr != nil {
+				return nil, 0, mErr
+			}
+			p := jsav.ExpandBlockPath(ent, cur, fmt.Sprintf("$0x789bdd41.0.$0xfc8f2620.%s", k))
+			cur, _, _, err = jsav.EditJSONPath(cur, p, string(enc), false)
+			if err != nil {
+				return nil, 0, err
+			}
+			continue
+		}
+		colMap, ok := sub[k].(map[string]any)
+		if !ok {
+			continue
+		}
+		arr, ok := colMap["$data"].([]any)
+		if !ok || len(arr) != rowCount {
+			continue
+		}
+		content, _ := colMap["$content"].(string)
+		isFloat := content == "float_array"
+		var keptInts []int64
+		var keptFloats []float64
+		for i, elem := range arr {
+			if delSet[i] {
+				continue
+			}
+			if isFloat {
+				f, _ := asFloat64(elem)
+				keptFloats = append(keptFloats, f)
+			} else {
+				v, _ := asInt64(elem)
+				keptInts = append(keptInts, v)
+			}
+		}
+		repJSON := formatInt64ArrayJSON(keptInts)
+		if isFloat {
+			repJSON = formatFloat64ArrayJSON(keptFloats)
+		}
+		p := jsav.ExpandBlockPath(ent, cur, fmt.Sprintf("$0x789bdd41.0.$0xfc8f2620.%s.$data", k))
+		cur, _, _, err = jsav.EditJSONPath(cur, p, repJSON, false)
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+
+	// Compact $0xabb1e011 for table 1 ($0xfc8f2620)
+	if idxNode, hasIdx := inv0["$0xabb1e011"]; hasIdx {
+		oldIdx := extractInt64Data(idxNode)
+		rowMap := make(map[int64]int64, rowCount-len(delSet))
+		var nr int64
+		for i := 0; i < rowCount; i++ {
+			if !delSet[i] {
+				rowMap[int64(i)] = nr
+				nr++
+			}
+		}
+		newIdx := make([]int64, 0, len(oldIdx))
+		for _, entry := range oldIdx {
+			if (entry & 15) == 1 {
+				oldRow := entry >> 4
+				if delSet[int(oldRow)] {
+					continue
+				}
+				if mapped, okM := rowMap[oldRow]; okM {
+					newIdx = append(newIdx, (mapped<<4)|1)
+					continue
+				}
+			}
+			newIdx = append(newIdx, entry)
+		}
+		idxPath := "$0x789bdd41.0.$0xabb1e011.$data"
+		if _, isArr := idxNode.([]any); isArr {
+			idxPath = "$0x789bdd41.0.$0xabb1e011"
+		}
+		p := jsav.ExpandBlockPath(ent, cur, idxPath)
+		cur, _, _, err = jsav.EditJSONPath(cur, p, formatInt64ArrayJSON(newIdx), false)
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+
+	// Compact $0xd558e4da and renumber $0xc5730137 across all 5 tables
+	if regNode, hasReg := inv0["$0xd558e4da"]; hasReg && len(reg) > 0 {
+		keptRefs := make(map[int64]bool)
+		for ti, tkey := range inventoryTableKeys {
+			tNum := ti + 1
+			tsub, ok := inv0[tkey].(map[string]any)
+			if !ok {
+				continue
+			}
+			for row, p := range extractInt64Data(tsub["$0xc5730137"]) {
+				if tNum == 1 && delSet[row] {
+					continue
+				}
+				keptRefs[p] = true
+			}
+		}
+		newReg := make([]int64, 0, len(reg))
+		parentRemap := make(map[int64]int64, len(reg))
+		regChanged := false
+		for i, g := range reg {
+			if deletedUIDs[uint64(g)] || !keptRefs[int64(i)] {
+				regChanged = true
+				continue
+			}
+			parentRemap[int64(i)] = int64(len(newReg))
+			newReg = append(newReg, g)
+		}
+		if regChanged {
+			regPath := "$0x789bdd41.0.$0xd558e4da.$data"
+			if _, isArr := regNode.([]any); isArr {
+				regPath = "$0x789bdd41.0.$0xd558e4da"
+			}
+			p := jsav.ExpandBlockPath(ent, cur, regPath)
+			cur, _, _, err = jsav.EditJSONPath(cur, p, formatInt64ArrayJSON(newReg), false)
+			if err != nil {
+				return nil, 0, err
+			}
+			for ti, tkey := range inventoryTableKeys {
+				tNum := ti + 1
+				tsub, ok := inv0[tkey].(map[string]any)
+				if !ok {
+					continue
+				}
+				pNode, hasP := tsub["$0xc5730137"]
+				if !hasP {
+					continue
+				}
+				pidxs := extractInt64Data(pNode)
+				remapped := make([]int64, 0, len(pidxs))
+				tableChanged := false
+				for row, oldP := range pidxs {
+					if tNum == 1 && delSet[row] {
+						continue
+					}
+					newP, okM := parentRemap[oldP]
+					if !okM {
+						newP = oldP
+					}
+					if newP != oldP {
+						tableChanged = true
+					}
+					remapped = append(remapped, newP)
+				}
+				if tableChanged {
+					pPath := fmt.Sprintf("$0x789bdd41.0.%s.$0xc5730137.$data", tkey)
+					if _, isArr := pNode.([]any); isArr {
+						pPath = fmt.Sprintf("$0x789bdd41.0.%s.$0xc5730137", tkey)
+					}
+					pp := jsav.ExpandBlockPath(ent, cur, pPath)
+					cur, _, _, err = jsav.EditJSONPath(cur, pp, formatInt64ArrayJSON(remapped), false)
+					if err != nil {
+						return nil, 0, err
+					}
+				}
+			}
+		}
+	}
+
+	return cur, len(delSet), nil
+}
+
 // resolveMoneyStatBases looks up stat base indices in $0x50983a95 (joaat hashes) with
 // game-confirmed fallback indices (Save Garage engine/money.py:118-123).
 func resolveMoneyStatBases(statsBody map[string]any) (checking, cash, combined, savings, stash int64) {
@@ -427,6 +1037,7 @@ func syncMoneyStats(
 	bankD, savD moneyDelta,
 	cashD [2]moneyDelta,
 	stashD moneyDelta,
+	resetBankExact bool,
 ) ([]byte, []string, error) {
 	ig, ok := statsBody["$0x97232209"].(map[string]any)
 	if !ok {
@@ -480,13 +1091,13 @@ func syncMoneyStats(
 		notes = append(notes, fmt.Sprintf("synced stats %d/%d for owner %d", baseCash, baseCombined, owner))
 	}
 
-	// 2. Bank / Checking (shared account stored in inv 0 -> owner 1; update any matching stat 262 & 274)
+	// 2. Bank / Checking (shared account stored in inv 0 -> owner 1)
 	if bankD.changed {
-		delta := bankD.newVal - bankD.oldVal
+		var oldStat262 int64 = bankD.oldVal
 		for _, si := range ownRows(baseChecking, 1) {
-			// Preserve any pending-balance offset if vals[si] > bankD.oldVal, else set exact newVal
+			oldStat262 = vals[si]
 			next := bankD.newVal
-			if vals[si] > bankD.oldVal {
+			if !resetBankExact && vals[si] > bankD.oldVal {
 				next = vals[si] - bankD.oldVal + bankD.newVal
 			}
 			if vals[si] != next {
@@ -494,6 +1105,7 @@ func syncMoneyStats(
 				changed = true
 			}
 		}
+		delta := bankD.newVal - oldStat262
 		for _, si := range ownRows(baseCombined, 1) {
 			next := vals[si] + delta
 			if next < 0 {
@@ -580,8 +1192,6 @@ func syncMoneyLedger(
 		if !ok || len(entries) == 0 {
 			return nil
 		}
-		// Pick the newest entry (highest $0x9d8e7980 entry id among protagonist entries for checking,
-		// or last entry for savings; Save Garage engine/money.py:559-570).
 		targetIdx := -1
 		var maxEID int64 = -1
 		if matchProtag {

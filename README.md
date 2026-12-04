@@ -25,7 +25,8 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 
 # Save Doctor diagnostics + surgical repairs (preview by default, add --apply to write)
 .\bin\gta6lab.exe doctor --file .\SARC0000
-.\bin\gta6lab.exe doctor --file .\SARC0000 --repair uids,health,money-caps --apply
+.\bin\gta6lab.exe doctor --file .\SARC0000 --repair parents,health,money-caps --apply
+.\bin\gta6lab.exe doctor --file .\SARC0000 --repair make-spendable --apply
 .\bin\gta6lab.exe doctor --file .\SARC0000 --repair remove-aircraft --apply
 
 # Semantic + block-level diff between two saves
@@ -48,9 +49,11 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 
 ### Phase 2 — Money, Player, World & Cheats
 ```powershell
-# Note: --bank fills existing checking boxes/stacks up to their current container capacity (up to $999,999,999 ceiling if stacks exist)
+# Note: --bank fills checking boxes/stacks up to their capacity ($2,000,000 across the 4 normal boxes, creating empty checking cash rows when needed)
 .\bin\gta6lab.exe money --file .\SARC0000 --lucia-cash 20000 --jason-cash 20000 --savings 2000000 --bank 1500000 --house-stash 20000 --rainy-day 250000 --clear-cheat-flag --apply
 .\bin\gta6lab.exe money --file .\SARC0000 --max --apply
+# Strip excess/foreign checking stacks (>100 stacks can lock spending in-game) and refill the 4 normal boxes to $2,000,000
+.\bin\gta6lab.exe money --file .\SARC0000 --make-spendable --apply
 .\bin\gta6lab.exe player --file .\SARC0000 --active jason --health 250 --armour 150 --relationship 100 --rel-locked false --unlock-phone-apps --apply
 .\bin\gta6lab.exe world --file .\SARC0000 --time 18:30:00 --date 2026-12-02 --teleport "vice-beach" --reveal-map --apply
 .\bin\gta6lab.exe cheats --file .\SARC0000 --set cheats --allow-before-ending --apply
@@ -68,6 +71,9 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 .\bin\gta6lab.exe garage --file .\SARC0000 --list
 .\bin\gta6lab.exe garage --file .\SARC0000 --add-car "Carbon RS" --apply
 .\bin\gta6lab.exe garage --file .\SARC0000 --set-plate-idx 30 --plate "GTA  LAB" --apply
+# Unlock the in-game Chop Shop / Tracker Removal mechanic (safe Save Garage method)
+.\bin\gta6lab.exe garage --file .\SARC0000 --unlock-tracker-removal --apply
+# Experimental (not PS5-tested — prefer --unlock-tracker-removal): strip raw tracker flags directly
 .\bin\gta6lab.exe garage --file .\SARC0000 --strip-trackers --apply
 .\bin\gta6lab.exe garage --file .\SARC0000 --remove-aircraft --apply
 .\bin\gta6lab.exe garage --file .\SARC0000 --export-idx 30 --out .\rhino_donor.json
@@ -93,14 +99,14 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 ```
 
 ### Unified Data Catalog & Local REST API
-Sync and query **all 8 GTA VI community sources** (`six.mics.dev`, `NotHGM/gta6-hash-database`, `Eizovoid/GTA-VI-61-CheatCodes-Unlocker`, `xenoverse2saveeditor.fun`, `spk-c/ViceHex`, `NotHGM/save-garage`, `NeonTideVI/neon-tide`, `Starocean101`) locally — and automatically enrich `inspect --full`, `garage --list`, `blocks`, and `hash` with decoded names!
+Sync and query **GTA VI community sources** (`six.mics.dev`, `NotHGM/gta6-hash-database`, `Eizovoid/GTA-VI-61-CheatCodes-Unlocker`, `xenoverse2saveeditor.fun`, `spk-c/ViceHex`, `NotHGM/save-garage`, `NeonTideVI/neon-tide`, `Starocean101`) locally — and automatically enrich `inspect --full`, `garage --list`, `blocks`, and `hash` with decoded names!
 ```powershell
-# Sync all 7 core sources (~12 MB) into ~/.gta6lab/catalog (add --sources full to also pull the 149 MB 2.42M community hash shards)
+# Sync core community sources (~12 MB) into ~/.gta6lab/catalog (add --sources full to also pull the 149 MB 2.42M community hash shards)
 .\bin\gta6lab.exe catalog-sync --sources all
 .\bin\gta6lab.exe catalog-sync --sources full
 .\bin\gta6lab.exe catalog-status
 
-# Search across all 7 sources from the CLI
+# Search across all community sources from the CLI
 .\bin\gta6lab.exe catalog-search --category vehicles --q "tempesta"
 .\bin\gta6lab.exe catalog-search --category builds --q "carbon"
 .\bin\gta6lab.exe catalog-search --category garments --q "jacket"

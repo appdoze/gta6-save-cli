@@ -604,7 +604,7 @@ func TestBlueprintV15Upgrades(t *testing.T) {
 		{BlockActivePed, `{"$0x7a47cb05":{"$0xe528fe31":{"$0x4e97df33":3495461279,"$0x0834e1d0":100.0,"$0x4802abf7":100.0,"$0x0c928991":{"$x":1.0,"$y":2.0,"$z":3.0}}}}`},
 		{BlockPlayer, `{"$0x7a47cb05":{"$0x22a87829":{"$0xab1347a3":50,"$0x650b110b":2,"$0x5a51aa09":true,"$0xa166f47a":true}}}`},
 		{BlockPhone, `{"$0x7a47cb05":{"$0x96f1a1c3":{"$0x87435872":{"$0x13964c2c":3},"$0x1786051b":{"$0x13964c2c":1}}}}`},
-		{BlockToolsUnlock, fmt.Sprintf(`{"$0x7a47cb05":{"$0x7f587594":{"$0xc17a88eb":{"$content":"int_array","$data":[%d,%d,%d,%d]},"$0xd681b464":{"$content":"int_array","$data":[0,0,0,0]}}}}`, CheatSuperJumpID, StoryCheatMarker, uint32(0x11223344), uint32(0x55667788))},
+		{BlockToolsUnlock, fmt.Sprintf(`{"$0x7a47cb05":{"$0x7f587594":{"$0xc17a88eb":{"$content":"int_array","$data":[%d,%d,%d,%d]},"$0xd681b464":{"$content":"int_array","$data":[0,0,0,0]}}}}`, CheatSuperJumpID, StoryCheatMarker, uint32(0x0008a1ae), uint32(0x55667788))},
 		{BlockChallenges, `{"$0x7a47cb05":{"$0x3000010d":{"$0x0d01aa6b":[{"$0xe3232852":{"$data":"0xd6d53427"},"$0x272d68ad":[{"$0x5b6d61b8":false}]}]}}}`},
 		{BlockLooks, fmt.Sprintf(`{"$0x7a47cb05":{"$0x9653b39d":{"$0x32fe6867":[{"$key":{"$data":"0x%08x"},"$0x6a7e136d":{"$data":"0x00000001"},"$0x05d6ce7c":[{"$key":{"$data":"0x00000001"},"$0xfb5bb20d":[{"$0x65121749":{"$data":"0xd63d6549"}},{"$0x65121749":{"$data":"0x%08x"}},{"$0x65121749":{"$data":"0xabcdef01"}}]}],"$0x5e8a4ee1":[{"$0x45b925e3":150.0,"$0x9f8e2fa0":150.0,"$0x8034969a":false}],"$0x65be54f8":true}]}}}`,
 			joaat.Hash("player_lucia"), joaat.Hash("garment_s01_armortorsomilitary_fr1_000_001"))},
@@ -613,7 +613,7 @@ func TestBlueprintV15Upgrades(t *testing.T) {
 		{BlockInventory, fmt.Sprintf(`{"$0x7a47cb05":{"$0xd3f59a5e":{"$0x789bdd41":[{"$0xd558e4da":{"$content":"int64_array","$data":[100,200,300,800]},"$0xabb1e011":{"$content":"int64_array","$data":[1,17,33,49,65,81,2,4,20]},"$0xfc8f2620":{"$0xb4bfeab1":{"$content":"int64_array","$data":[100,200,300,400,500,800]},"$0xc5730137":{"$content":"int_array","$data":[0,0,1,2,0,0]},"$0xbe8e255c":{"$content":"int_array","$data":[%d,%d,%d,%d,%d,%d]},"$0x12ae4287":{"$content":"int_array","$data":[0,0,0,0,0,0]},"$0xe3fead7a":{"$content":"int64_array","$data":[1,1,1000,500,1,1]}},"$0x6ebbccb1":{"$0xb4bfeab1":{"$content":"int64_array","$data":[77777]},"$0xc5730137":{"$content":"int_array","$data":[0]},"$0xbe8e255c":{"$content":"int_array","$data":[%d]},"$0x12ae4287":{"$content":"int_array","$data":[0]},"$0xe3fead7a":{"$content":"int64_array","$data":[1]},"$0xd65b1f97":{"$content":"int_array","$data":[9001]},"$0x851442d9":{"$content":"int_array","$data":[55555]}},"$0x9098d12e":{"$0xb4bfeab1":{"$content":"int64_array","$data":[901,902]},"$0xc5730137":{"$content":"int_array","$data":[0,3]},"$0xbe8e255c":{"$content":"int_array","$data":[%d,%d]},"$0x12ae4287":{"$content":"int_array","$data":[0,%d]},"$0xe3fead7a":{"$content":"int64_array","$data":[1,1]},"$0x63b44f39":[false,true]}}]}}}`,
 			ItemHouseStash, ItemRainyDayFund, ItemMoneyCat, ItemMoneyCat, uint32(0x55667788), joaat.Hash("container_locker"),
 			uint32(0x30261540),
-			uint32(0x11223344), joaat.Hash("garment_s01_armortorsomilitary_fr1_000_001"), SlotWardrobeArmorTorso)},
+			uint32(0x0008a1ae), joaat.Hash("garment_s01_armortorsomilitary_fr1_000_001"), SlotWardrobeArmorTorso)},
 	}
 	scriptBlks := []blkSpec{
 		{BlockInitialSpawn, `{"$0x24d043f2":{"$0xec2a7ce9":{"$0x45a134ec":{"$0xdee94c27":{"$0x2118c848":{"$x":1.0,"$y":2.0,"$z":3.0},"$0x72f469e2":3495461279}}}}}`},

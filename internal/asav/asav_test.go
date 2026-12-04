@@ -161,3 +161,84 @@ func TestASAVStoryFormatSaveGarageCompatibility(t *testing.T) {
 		t.Fatalf("Decrypt HMAC failed: err=%v", err)
 	}
 }
+
+// TestR5_R6_R7_ASAVTimestampAutosaveSizeAndPadding verifies R5, R6, and R7:
+//   - R5: Encrypt refreshes Unix timestamp at 0x20 (and never moves backward) before HeaderChecksum & trailer
+//   - R6: Encrypt refuses PS5 Autosave (SARC0015) whose JSAV exceeds AutosaveMaxJSAVSize (2,080,000)
+//   - R7: Encrypt pads PS5 Autosave (SARC0015, version 1) to exactly PS5AutosaveSize (2,097,152) preserving template tail
+func TestR5_R6_R7_ASAVTimestampAutosaveSizeAndPadding(t *testing.T) {
+	jsavData := buildMinimalValidJSAV(t)
+	tmp := t.TempDir()
+	kf := filepath.Join(tmp, "keys.json")
+	if err := os.WriteFile(kf, []byte(`{
+		"key": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+		"counter": "0102030405060708090a0b0c0d0e0f10",
+		"inner": ["6a09e667","bb67ae85","3c6ef372","a54ff53a","510e527f","9b05688c","1f83d9ab","5be0cd19"],
+		"outer": ["11111111","22222222","33333333","44444444","55555555","66666666","77777777","88888888"]
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := LoadKeyFile(kf)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// R5a: Old timestamp (1000) gets updated to current Unix time (> 1700000000)
+	tplOld := makeStoryTemplate()
+	binary.LittleEndian.PutUint64(tplOld[offTime:offTime+8], 1000)
+	binary.LittleEndian.PutUint32(tplOld[offChecksum:offChecksum+4], HeaderChecksum(tplOld))
+	encOld, err := Encrypt(jsavData, tplOld, keys)
+	if err != nil {
+		t.Fatalf("R5 Encrypt(oldTS) failed: %v", err)
+	}
+	gotTS := binary.LittleEndian.Uint64(encOld[offTime : offTime+8])
+	if gotTS < 1700000000 {
+		t.Fatalf("R5 regression: expected updated timestamp >= 1700000000, got %d", gotTS)
+	}
+	if _, info, err := Decrypt(encOld, keys); err != nil || !info.ChecksumOK {
+		t.Fatalf("R5 regression: Decrypt failed after timestamp update: err=%v info=%+v", err, info)
+	}
+
+	// R5b: Future timestamp must NOT move backward
+	const futureTS uint64 = 4102444800 // 2100-01-01
+	tplFut := makeStoryTemplate()
+	binary.LittleEndian.PutUint64(tplFut[offTime:offTime+8], futureTS)
+	binary.LittleEndian.PutUint32(tplFut[offChecksum:offChecksum+4], HeaderChecksum(tplFut))
+	encFut, err := Encrypt(jsavData, tplFut, keys)
+	if err != nil {
+		t.Fatalf("R5 Encrypt(futureTS) failed: %v", err)
+	}
+	if got := binary.LittleEndian.Uint64(encFut[offTime : offTime+8]); got != futureTS {
+		t.Fatalf("R5 regression: future timestamp moved backward: got %d want %d", got, futureTS)
+	}
+
+	// R7: PS5 Autosave (SARC0015, version 1) pads to exactly 2,097,152 bytes & preserves template tail
+	tplAuto := make([]byte, PS5AutosaveSize)
+	copy(tplAuto, makeStoryTemplate())
+	copy(tplAuto[offSlot:], "SARC0015\x00\x00\x00\x00")
+	// Put distinctive tail marker near the end of the 2 MiB template
+	copy(tplAuto[PS5AutosaveSize-16:], []byte("TAIL_PRESERVED!!"))
+	binary.LittleEndian.PutUint32(tplAuto[offChecksum:offChecksum+4], HeaderChecksum(tplAuto))
+
+	encAuto, err := Encrypt(jsavData, tplAuto, keys)
+	if err != nil {
+		t.Fatalf("R7 Encrypt(SARC0015) failed: %v", err)
+	}
+	if len(encAuto) != PS5AutosaveSize {
+		t.Fatalf("R7 regression: expected SARC0015 PS5 autosave size %d, got %d", PS5AutosaveSize, len(encAuto))
+	}
+	if string(encAuto[PS5AutosaveSize-16:]) != "TAIL_PRESERVED!!" {
+		t.Fatalf("R7 regression: template trailing bytes were not preserved")
+	}
+	decAuto, infoAuto, err := Decrypt(encAuto, keys)
+	if err != nil || !infoAuto.ChecksumOK || infoAuto.Slot != "SARC0015" || !bytes.Equal(decAuto, jsavData) {
+		t.Fatalf("R7 regression: SARC0015 Decrypt round-trip failed: err=%v info=%+v", err, infoAuto)
+	}
+
+	// R6: Oversized JSAV (> 2,080,000 bytes) into SARC0015 must be refused
+	bigJSAV := make([]byte, jsav.AutosaveMaxJSAVSize+64)
+	copy(bigJSAV, jsavData)
+	if _, err := Encrypt(bigJSAV, tplAuto, keys); err == nil {
+		t.Fatalf("R6 regression: expected Encrypt to refuse oversized JSAV for SARC0015")
+	}
+}

@@ -135,6 +135,14 @@ func RunDoctorParsed(c *jsav.Container) DoctorReport {
 				Repairable: "remove-aircraft",
 			})
 		}
+		if extraStacks := countExcessBankStacks(inv); extraStacks > MaxSafeBankStacks {
+			rep.Issues = append(rep.Issues, DoctorIssue{
+				ID:         "bank_excess_stacks",
+				Severity:   "warning",
+				Message:    fmt.Sprintf("bank checking account has %d extra money stack(s) (>%d safe cap; may be unspendable or freeze purchases — run `money --make-spendable`)", extraStacks, MaxSafeBankStacks),
+				Repairable: "make-spendable",
+			})
+		}
 		rep.Issues = append(rep.Issues, checkInventoryTableIntegrity(inv)...)
 	}
 
@@ -195,8 +203,10 @@ func RunDoctorParsed(c *jsav.Container) DoctorReport {
 var validRepairNames = map[string]bool{
 	"all":                 true,
 	"uids":                true,
+	"parents":             true,
 	"health":              true,
 	"money-caps":          true,
+	"make-spendable":      true,
 	"remove-aircraft":     true,
 	"clear-cheat-flag":    true,
 	"strip-trackers":      true,
@@ -215,16 +225,17 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 				continue
 			}
 			if !validRepairNames[t] {
-				return nil, nil, fmt.Errorf("unknown repair %q (valid: uids, health, money-caps, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all)", t)
+				return nil, nil, fmt.Errorf("unknown repair %q (valid: uids, parents, health, money-caps, make-spendable, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all)", t)
 			}
 			want[t] = true
 		}
 	}
 	if len(want) == 0 {
-		return nil, nil, fmt.Errorf("no repair specified (valid: uids, health, money-caps, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all)")
+		return nil, nil, fmt.Errorf("no repair specified (valid: uids, parents, health, money-caps, make-spendable, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all)")
 	}
 	if want["all"] {
 		want["uids"] = true
+		want["parents"] = true
 		want["health"] = true
 		want["money-caps"] = true
 	}
@@ -365,6 +376,26 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 				}
 			}
 		}
+	}
+
+	// 1b. R1: Compact unused ParentGuids ($0xd558e4da) entries and renumber $0xc5730137 across all 5 tables
+	if want["parents"] {
+		next, acts, err := repairUnusedParentEntries(cur)
+		if err != nil {
+			return nil, nil, err
+		}
+		cur = next
+		actions = append(actions, acts...)
+	}
+
+	// 1c. R3: Move excess bank stacks back into normal spendable checking boxes
+	if want["make-spendable"] {
+		next, acts, err := EditMoney(cur, MoneyEdit{MakeSpendable: true})
+		if err != nil {
+			return nil, nil, err
+		}
+		cur = next
+		actions = append(actions, acts...)
 	}
 
 	// 2. Repair active ped health bounds (GTA VI allows 1..250.0 even when fMaxHealth is 100.0)
@@ -553,6 +584,15 @@ func checkInventoryTableIntegrity(inv map[string]any) []DoctorIssue {
 		reg := extractInt64Data(cm["$0xd558e4da"])
 		ownLive := make(map[uint64]bool)
 		expected := make(map[int64]bool)
+		usedParentIdx := make(map[int64]bool)
+		// First pass: collect ALL live GUIDs belonging to this character across all 5 tables.
+		for _, tkey := range inventoryTableKeys {
+			if sub, ok := cm[tkey].(map[string]any); ok {
+				for _, u := range extractInt64Data(sub["$0xb4bfeab1"]) {
+					ownLive[uint64(u)] = true
+				}
+			}
+		}
 		for ti, tkey := range inventoryTableKeys {
 			sub, ok := cm[tkey].(map[string]any)
 			if !ok {
@@ -560,9 +600,6 @@ func checkInventoryTableIntegrity(inv map[string]any) []DoctorIssue {
 			}
 			guids := extractInt64Data(sub["$0xb4bfeab1"])
 			n := len(guids)
-			for _, u := range guids {
-				ownLive[uint64(u)] = true
-			}
 			for colKey, colVal := range sub {
 				var colLen int
 				switch v := colVal.(type) {
@@ -587,28 +624,65 @@ func checkInventoryTableIntegrity(inv map[string]any) []DoctorIssue {
 			}
 			if len(reg) > 0 {
 				pidxs := extractInt64Data(sub["$0xc5730137"])
+				reportedCross := false
+				reportedMissing := false
+				reportedOOB := false
 				for r, p := range pidxs {
 					if p < 0 || int(p) >= len(reg) {
-						issues = append(issues, DoctorIssue{
-							ID:       "inventory_parent_oob",
-							Severity: "error",
-							Message:  fmt.Sprintf("%s %s row %d parent register index %d out of bounds (len %d)", who, tkey, r, p, len(reg)),
-						})
-						break
+						if !reportedOOB {
+							issues = append(issues, DoctorIssue{
+								ID:       "inventory_parent_oob",
+								Severity: "error",
+								Message:  fmt.Sprintf("%s %s row %d parent register index %d out of bounds (len %d)", who, tkey, r, p, len(reg)),
+							})
+							reportedOOB = true
+						}
+						continue
 					}
+					usedParentIdx[p] = true
 					pUID := uint64(reg[p])
-					if !ownLive[pUID] && !globalLive[pUID] {
-						issues = append(issues, DoctorIssue{
-							ID:       "inventory_parent_missing",
-							Severity: "error",
-							Message:  fmt.Sprintf("%s %s row %d parent UID %d does not exist in any inventory", who, tkey, r, reg[p]),
-						})
-						break
+					// R1: Every parent GUID MUST exist in THIS character's own inventory (Save Garage engine/guns.py:185-189).
+					if !ownLive[pUID] {
+						if globalLive[pUID] {
+							if !reportedCross {
+								issues = append(issues, DoctorIssue{
+									ID:       "inventory_parent_cross_char",
+									Severity: "error",
+									Message:  fmt.Sprintf("%s %s row %d parent UID %d belongs to another character's inventory (broken link)", who, tkey, r, reg[p]),
+								})
+								reportedCross = true
+							}
+						} else if !reportedMissing {
+							issues = append(issues, DoctorIssue{
+								ID:       "inventory_parent_missing",
+								Severity: "error",
+								Message:  fmt.Sprintf("%s %s row %d parent UID %d does not exist in %s's inventory", who, tkey, r, reg[p], who),
+							})
+							reportedMissing = true
+						}
 					}
 				}
 			}
 			for r := 0; r < n; r++ {
 				expected[(int64(r)<<4)|int64(ti+1)] = true
+			}
+		}
+		// R1: Report any ParentGuids ($0xd558e4da) entry that NO row in any of the 5 tables references
+		// (Save Garage engine/guns.py:191-192 treats unused ParentGuids entries as inventory_damaged).
+		if len(reg) > 0 {
+			unusedCount := 0
+			for i := range reg {
+				if !usedParentIdx[int64(i)] {
+					unusedCount++
+				}
+			}
+			if unusedCount > 0 {
+				issues = append(issues, DoctorIssue{
+					ID:         "inventory_parent_unused",
+					Severity:   "error",
+					Message:    fmt.Sprintf("%s ParentGuids ($0xd558e4da) has %d unused/leftover entry(ies) not referenced by any row", who, unusedCount),
+					Repairable: "parents",
+				})
 			}
 		}
 		if idxNode, hasIdx := cm["$0xabb1e011"]; hasIdx {
@@ -636,4 +710,176 @@ func checkInventoryTableIntegrity(inv map[string]any) []DoctorIssue {
 		}
 	}
 	return issues
+}
+
+// countExcessBankStacks counts extra money rows (beyond the first spendable row) under checking boxes in inv[0]
+// (Save Garage engine/money.py:73-75, 95).
+func countExcessBankStacks(inv map[string]any) int {
+	containers, _ := inv["$0x789bdd41"].([]any)
+	if len(containers) == 0 {
+		return 0
+	}
+	inv0, ok := containers[0].(map[string]any)
+	if !ok {
+		return 0
+	}
+	sub, ok := inv0["$0xfc8f2620"].(map[string]any)
+	if !ok {
+		return 0
+	}
+	reg := extractInt64Data(inv0["$0xd558e4da"])
+	uids := extractInt64Data(sub["$0xb4bfeab1"])
+	parents := extractInt64Data(sub["$0xc5730137"])
+	items := extractUint32Data(sub["$0xbe8e255c"])
+	n := min3(len(uids), len(parents), len(items))
+	if n == 0 || len(reg) == 0 {
+		return 0
+	}
+	boxUIDs := make(map[uint64]bool)
+	for _, spec := range KnownCheckingBoxes {
+		for i := 0; i < n; i++ {
+			if items[i] == spec.BoxItem {
+				boxUIDs[uint64(uids[i])] = true
+			}
+		}
+	}
+	if len(boxUIDs) == 0 {
+		return 0
+	}
+	perBox := make(map[uint64]int)
+	for i := 0; i < n; i++ {
+		if items[i] != ItemMoneyCat {
+			continue
+		}
+		p := parents[i]
+		if p >= 0 && int(p) < len(reg) && boxUIDs[uint64(reg[p])] {
+			perBox[uint64(reg[p])]++
+		}
+	}
+	extra := 0
+	for _, cnt := range perBox {
+		if cnt > 1 {
+			extra += cnt - 1
+		}
+	}
+	return extra
+}
+
+// repairUnusedParentEntries implements the R1 "parents" repair:
+// removes any unused entry from $0xd558e4da in Lucia & Jason inventories and renumbers $0xc5730137 across all 5 tables.
+func repairUnusedParentEntries(raw []byte) ([]byte, []string, error) {
+	c, err := jsav.Parse(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	inv, ok, err := c.DecodeBlock(BlockInventory)
+	if err != nil || !ok || inv == nil {
+		return raw, nil, nil
+	}
+	containers, _ := inv["$0x789bdd41"].([]any)
+	blkBytes, _ := c.BlockBytes(BlockInventory)
+	ent, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockInventory))
+	cur := blkBytes
+	var actions []string
+	names := []string{"Lucia", "Jason"}
+
+	for ci, rawC := range containers {
+		cm, ok := rawC.(map[string]any)
+		if !ok {
+			continue
+		}
+		regNode, hasReg := cm["$0xd558e4da"]
+		if !hasReg {
+			continue
+		}
+		reg := extractInt64Data(regNode)
+		if len(reg) == 0 {
+			continue
+		}
+		used := make(map[int64]bool)
+		for _, tkey := range inventoryTableKeys {
+			sub, ok := cm[tkey].(map[string]any)
+			if !ok {
+				continue
+			}
+			for _, p := range extractInt64Data(sub["$0xc5730137"]) {
+				used[p] = true
+			}
+		}
+		newReg := make([]int64, 0, len(reg))
+		remap := make(map[int64]int64, len(reg))
+		dropped := 0
+		for i, g := range reg {
+			if !used[int64(i)] {
+				dropped++
+				continue
+			}
+			remap[int64(i)] = int64(len(newReg))
+			newReg = append(newReg, g)
+		}
+		if dropped == 0 {
+			continue
+		}
+		regPath := fmt.Sprintf("$0x789bdd41.%d.$0xd558e4da.$data", ci)
+		if _, isArr := regNode.([]any); isArr {
+			regPath = fmt.Sprintf("$0x789bdd41.%d.$0xd558e4da", ci)
+		}
+		p := jsav.ExpandBlockPath(ent, cur, regPath)
+		cur, _, _, err = jsav.EditJSONPath(cur, p, formatInt64ArrayJSON(newReg), false)
+		if err != nil {
+			return nil, nil, fmt.Errorf("repair parents inv[%d] $0xd558e4da: %w", ci, err)
+		}
+		for _, tkey := range inventoryTableKeys {
+			sub, ok := cm[tkey].(map[string]any)
+			if !ok {
+				continue
+			}
+			pNode, hasP := sub["$0xc5730137"]
+			if !hasP {
+				continue
+			}
+			pidxs := extractInt64Data(pNode)
+			if len(pidxs) == 0 {
+				continue
+			}
+			changed := false
+			nextP := make([]int64, len(pidxs))
+			for r, oldP := range pidxs {
+				if mapped, okM := remap[oldP]; okM {
+					nextP[r] = mapped
+					if mapped != oldP {
+						changed = true
+					}
+				} else {
+					nextP[r] = oldP
+				}
+			}
+			if !changed {
+				continue
+			}
+			pPath := fmt.Sprintf("$0x789bdd41.%d.%s.$0xc5730137.$data", ci, tkey)
+			if _, isArr := pNode.([]any); isArr {
+				pPath = fmt.Sprintf("$0x789bdd41.%d.%s.$0xc5730137", ci, tkey)
+			}
+			pp := jsav.ExpandBlockPath(ent, cur, pPath)
+			cur, _, _, err = jsav.EditJSONPath(cur, pp, formatInt64ArrayJSON(nextP), false)
+			if err != nil {
+				return nil, nil, fmt.Errorf("repair parents inv[%d] %s: %w", ci, tkey, err)
+			}
+		}
+		who := fmt.Sprintf("Inventory %d", ci)
+		if ci < len(names) {
+			who = names[ci]
+		}
+		actions = append(actions, fmt.Sprintf("removed %d unused ParentGuids entry(ies) from %s and renumbered all 5 tables", dropped, who))
+	}
+
+	if len(actions) == 0 {
+		return raw, nil, nil
+	}
+	rebuilt, err := c.ReplaceBlocks(map[uint32][]byte{BlockInventory: cur})
+	if err != nil {
+		return nil, nil, err
+	}
+	return rebuilt, actions, nil
 }

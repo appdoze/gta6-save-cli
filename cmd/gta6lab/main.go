@@ -23,7 +23,7 @@ import (
 	"gta6-save-cli/internal/jsav"
 )
 
-const version = "1.5.1"
+const version = "1.5.2"
 
 func usage(w io.Writer) {
 	fmt.Fprintf(w, `gta6lab v%s — Zero-dependency GTA VI CLI Save Editor (PS5 / Xbox / Victory / Whiplash JSAV & ASAV)
@@ -45,7 +45,7 @@ Commands:
     gta6lab undo        --file <save|zip> [--list | --orig] [--apply]
 
   Phase 2 — Core Safe Editors (Money, Player, World, Cheats):
-    gta6lab money       --file <save|zip> [--zip-entry <entry>] [--lucia-cash N] [--jason-cash N] [--bank N] [--savings N] [--house-stash N] [--rainy-day N] [--clear-cheat-flag] [--max] [--force-frozen] [--apply]
+    gta6lab money       --file <save|zip> [--zip-entry <entry>] [--lucia-cash N] [--jason-cash N] [--bank N] [--savings N] [--house-stash N] [--rainy-day N] [--clear-cheat-flag] [--make-spendable] [--max] [--force-frozen] [--apply]
     gta6lab player      --file <save|zip> [--zip-entry <entry>] [--active lucia|jason] [--health N] [--max-health N] [--armour N] [--relationship N] [--rel-level 0..4] [--rel-locked true|false] [--unlock-phone-apps] [--apply]
     gta6lab world       --file <save|zip> [--zip-entry <entry>] [--time HH:MM:SS] [--date YYYY-MM-DD] [--teleport x,y,z|place] [--reveal-map] [--fog-from <donor>] [--apply]
     gta6lab cheats      --file <save|zip> [--zip-entry <entry>] [--set cheats|achievements|all|0x...] [--allow-before-ending] [--apply]
@@ -55,7 +55,7 @@ Commands:
     gta6lab wardrobe    --file <save|zip> [--zip-entry <entry>] [--reset-vest] [--strip-outfit-hiders] [--unlock-state15] [--apply]
 
   Phase 4 — Garage, Vehicles & Donor Transplant:
-    gta6lab garage      --file <save|zip> [--zip-entry <entry>] [--list | --add-car <name|hash> [--allow-aircraft] [--allow-experimental] | --import-car <car.json> | --set-plate-idx N --plate "AAA  BBB" | --remove N,M | --remove-aircraft | --strip-trackers | --export-idx N --out car.json] [--apply]
+    gta6lab garage      --file <save|zip> [--zip-entry <entry>] [--list | --add-car <name|hash> [--allow-aircraft] [--allow-experimental] | --import-car <car.json> | --set-plate-idx N --plate "AAA  BBB" | --remove N,M | --remove-aircraft | --unlock-tracker-removal | --strip-trackers (experimental) | --export-idx N --out car.json] [--apply]
     gta6lab transplant  --from <donor> [--from-zip-entry <e>] --to <target> [--to-zip-entry <e>] --subsystems fog,challenges,tools,looks,clock,relationship [--apply]
 
   Phase 5 — Presets (100%% & Modded), Completion, Recipes & Layer-2 ASAV:
@@ -90,6 +90,11 @@ type applyReport struct {
 }
 
 func finishMutation(t jsav.Target, oldRaw, newRaw []byte, actions []string, apply bool, stdout, stderr io.Writer) int {
+	// R6: Enforce the PS5 2,080,000-byte Autosave limit (memory.dat / sdimg_sce_sdmemory) even in dry-run!
+	if jsav.IsAutosaveTarget(t) && len(newRaw) > jsav.AutosaveMaxJSAVSize {
+		fmt.Fprintf(stderr, "error: refusing %s edit: resulting autosave size %d bytes exceeds safe PS5 maximum %d bytes\n", t.Display(), len(newRaw), jsav.AutosaveMaxJSAVSize)
+		return 1
+	}
 	changed := !bytes.Equal(oldRaw, newRaw)
 	rep := applyReport{
 		File:    t.Display(),
@@ -519,7 +524,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		houseStash := fs.Int64("house-stash", -1, "Set house stash cash box 0xf03af3b9 (0..20000)")
 		rainyDay := fs.Int64("rainy-day", -1, "Set Jason's Rainy Day Fund 0x809f0363 (0..1000000)")
 		clearCheat := fs.Bool("clear-cheat-flag", false, "Clear moneyCheated flag ($0xa3808255 in SimpleVariables) to 0")
-		maxAll := fs.Bool("max", false, "Fill all existing money boxes to safe caps")
+		makeSpendable := fs.Bool("make-spendable", false, "Remove excess extra bank stacks & foreign boxes and fill normal spendable checking boxes (up to $2,000,000)")
+		maxAll := fs.Bool("max", false, "Fill all existing money boxes (including empty checking boxes) to safe caps")
 		forceFrozen := fs.Bool("force-frozen", false, "Override early-story frozen bank account guard")
 		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
 		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
@@ -530,7 +536,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		passed := visitedFlags(fs)
-		req := gta6.MoneyEdit{MaxAll: *maxAll, ForceFrozen: *forceFrozen, ClearCheatFlag: *clearCheat}
+		req := gta6.MoneyEdit{MaxAll: *maxAll, ForceFrozen: *forceFrozen, ClearCheatFlag: *clearCheat, MakeSpendable: *makeSpendable}
 		if passed["lucia-cash"] {
 			req.LuciaCash = lucia
 		}
@@ -848,7 +854,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		plateText := fs.String("plate", "", "New 1..8 char ASCII license plate")
 		removeStr := fs.String("remove", "", "Comma-separated vehicle indices to remove from garage")
 		removeAir := fs.Bool("remove-aircraft", false, "Remove risky aircraft models from garage slots")
-		stripTrackers := fs.Bool("strip-trackers", false, "Strip advanced_tracker (0xbcd8a25f) from vehicle payloads so mod shops accept them")
+		unlockTracker := fs.Bool("unlock-tracker-removal", false, "PS5-tested Save Garage 1.48 fix: unlock tracker removal early (Randy's mission flags) so mod shops accept added cars")
+		stripTrackers := fs.Bool("strip-trackers", false, "[EXPERIMENTAL — not PS5-tested; prefer --unlock-tracker-removal] Strip advanced_tracker (0xbcd8a25f) from vehicle payloads")
 		exportIdx := fs.Int("export-idx", -1, "Export one vehicle donor JSON by index")
 		outPath := fs.String("out", "", "Output JSON path for --export-idx (omit to print to stdout)")
 		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
@@ -921,6 +928,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			return finishMutation(t, raw, next, []string{msg}, *apply, stdout, stderr)
+		}
+		if *unlockTracker {
+			next, acts, err := gta6.UnlockTrackerRemoval(raw)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			return finishMutation(t, raw, next, acts, *apply, stdout, stderr)
 		}
 		if *stripTrackers {
 			next, acts, err := gta6.StripVehicleTrackers(raw)
@@ -1233,7 +1248,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "catalog-sync":
 		fs := flag.NewFlagSet("catalog-sync", flag.ContinueOnError)
 		cacheDir := fs.String("cache", catalog.DefaultCacheDir(), "Local cache directory for synced catalog files")
-		sources := fs.String("sources", "all", "Comma-separated: all (7 core sources ~10MB), full (adds 149MB 2.4M community shards), or specific IDs: hashdb,community,cheats61,xenoking,savegarage,vicehex,neontide,sixmics")
+		sources := fs.String("sources", "all", "Comma-separated: all (core community sources ~10MB), full (adds 149MB 2.4M community shards), or specific IDs: hashdb,community,cheats61,xenoking,savegarage,vicehex,neontide,sixmics")
 		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
 			return code
 		}

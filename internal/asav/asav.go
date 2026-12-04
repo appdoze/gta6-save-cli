@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf16"
 
 	"gta6-save-cli/internal/jsav"
@@ -30,7 +31,10 @@ const (
 	StoryFlags         = FlagEncrypted | FlagIntegrity
 	StoryKind          = uint32(1)
 	StoryMode          = uint32(3)
-	TrailerSize        = 32 // 32-byte integrity trailer (xboxsave.py:77)
+	TrailerSize        = 32              // 32-byte integrity trailer (xboxsave.py:77)
+	AutosaveSlot       = "SARC0015"      // PS5 Autosave slot name (xboxsave.py:86)
+	PS5AutosaveSize    = 2 * 1024 * 1024 // Fixed 2 MiB PS5 memory.dat file size (xboxsave.py:87)
+	AutosaveMaxJSAVLen = 2080000         // Max JSAV size for Autosave (savedit.py:32)
 
 	offVersion  = 0x04
 	offKind     = 0x08
@@ -384,6 +388,10 @@ func Encrypt(jsavBytes, templateASAV []byte, keys Keys) ([]byte, error) {
 	if info.HeaderSize != HeaderSize {
 		return nil, fmt.Errorf("unsupported template ASAV header size %d", info.HeaderSize)
 	}
+	// R6: Refuse oversized Autosave JSAV (>2,080,000 bytes; Save Garage engine/savedit.py:32).
+	if info.Slot == AutosaveSlot && len(jsavBytes) > AutosaveMaxJSAVLen {
+		return nil, fmt.Errorf("autosave (%s) JSAV size %d exceeds maximum %d bytes", info.Slot, len(jsavBytes), AutosaveMaxJSAVLen)
+	}
 
 	clearBytes := jsavBytes
 	if info.Compressed {
@@ -407,8 +415,19 @@ func Encrypt(jsavBytes, templateASAV []byte, keys Keys) ([]byte, error) {
 		trailer = TrailerSize
 	}
 	totalLen := HeaderSize + len(payload) + trailer
+	if info.Slot == AutosaveSlot && info.Version == 1 && totalLen > PS5AutosaveSize {
+		return nil, fmt.Errorf("autosave (%s) container size %d exceeds PS5 2 MiB (%d byte) slot", info.Slot, totalLen, PS5AutosaveSize)
+	}
 	out := make([]byte, totalLen)
 	copy(out[:HeaderSize], templateASAV[:HeaderSize])
+	// R5: Update save timestamp at 0x20 to max(now, oldTimestamp) so Continue loads the newly edited save,
+	// BEFORE computing the 0x160 header checksum and integrity trailer.
+	oldTS := binary.LittleEndian.Uint64(out[offTime : offTime+8])
+	nowTS := uint64(time.Now().Unix())
+	if nowTS < oldTS {
+		nowTS = oldTS
+	}
+	binary.LittleEndian.PutUint64(out[offTime:offTime+8], nowTS)
 	// Header 0x18 stores 0x170 + clear (raw LZ4) length BEFORE PKCS#7 padding (xboxsave.py:37, 516).
 	binary.LittleEndian.PutUint32(out[offClear:offClear+4], uint32(HeaderSize+len(clearBytes)))
 	binary.LittleEndian.PutUint32(out[offDecoded:offDecoded+4], uint32(HeaderSize+len(jsavBytes)))
@@ -423,6 +442,18 @@ func Encrypt(jsavBytes, templateASAV []byte, keys Keys) ([]byte, error) {
 			return nil, err
 		}
 		copy(out[HeaderSize+len(payload):], tag)
+	}
+
+	// R7: PS5 Autosave (SARC0015 / memory.dat, version 1) is always a fixed 2 MiB file;
+	// keep whatever bytes the original template held past the container end (or zeros)
+	// (Save Garage engine/xboxsave.py:547-554, to_ps5_autosave_file).
+	if info.Slot == AutosaveSlot && info.Version == 1 {
+		paddedFile := make([]byte, PS5AutosaveSize)
+		copy(paddedFile, out)
+		if len(templateASAV) >= PS5AutosaveSize && len(out) < PS5AutosaveSize {
+			copy(paddedFile[len(out):], templateASAV[len(out):PS5AutosaveSize])
+		}
+		return paddedFile, nil
 	}
 	return out, nil
 }

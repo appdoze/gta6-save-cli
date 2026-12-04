@@ -85,7 +85,7 @@ type ExplorerEntry struct {
 	URL      string `json:"url"`
 }
 
-// CatalogStats reports indexed entity counts across all 7 sources.
+// CatalogStats reports indexed entity counts across all synced community sources.
 type CatalogStats struct {
 	CacheDir        string         `json:"cache_dir"`
 	Synced          bool           `json:"synced"`

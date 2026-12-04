@@ -46,7 +46,7 @@ func buildSaveGarageStyleSave(t *testing.T, opts struct {
 		luciaParentReg = fmt.Sprintf(`[%d,5001,6001,7001]`, sharedSPPlayerUID) // 0=sp_player, 1=lucia char root, 2=locker, 3=weapon
 		luciaMainUIDs = fmt.Sprintf(`[%d,1001,1002,1003,6001,8001,8002]`, sharedSPPlayerUID)
 		luciaMainParents = `[0,1,1,1,1,3,1]` // row 5 (8001) = weapon variant under weapon 7001; row 6 (8002) = cosmetic hair under char
-		luciaMainItems = fmt.Sprintf(`[%d,%d,%d,%d,%d,286331153,305419896]`, ItemSPPlayer, ItemMoneyCat, ItemMoneyCat, ItemMoneyCat, lockerItem)
+		luciaMainItems = fmt.Sprintf(`[%d,%d,%d,%d,%d,9748118,305419896]`, ItemSPPlayer, ItemMoneyCat, ItemMoneyCat, ItemMoneyCat, lockerItem)
 		luciaMainSlots = fmt.Sprintf(`[0,%d,867169743,2474250864,0,123456,654321]`, SlotCash)
 		luciaMainAmts = `[1,500,10000,2500,1,1,1]`
 		luciaMainEq = `[false,false,false,false,false,false,false]`
@@ -60,19 +60,19 @@ func buildSaveGarageStyleSave(t *testing.T, opts struct {
 		luciaParentReg = fmt.Sprintf(`[%d,5001,20001,6001,7001]`, sharedSPPlayerUID)
 		luciaMainUIDs = fmt.Sprintf(`[%d,1001,1002,1003,20099,6001,8001,8002]`, sharedSPPlayerUID)
 		luciaMainParents = `[0,1,1,1,2,1,4,1]` // row 4 (20099) is car trunk child (parent=2)! row 6 (8001) = variant under weapon (parent=4)!
-		luciaMainItems = fmt.Sprintf(`[%d,%d,%d,%d,999999,%d,286331153,305419896]`, ItemSPPlayer, ItemMoneyCat, ItemMoneyCat, ItemMoneyCat, lockerItem)
+		luciaMainItems = fmt.Sprintf(`[%d,%d,%d,%d,999999,%d,9748118,305419896]`, ItemSPPlayer, ItemMoneyCat, ItemMoneyCat, ItemMoneyCat, lockerItem)
 		luciaMainSlots = fmt.Sprintf(`[0,%d,867169743,2474250864,0,0,123456,654321]`, SlotCash)
 		luciaMainAmts = `[1,500,10000,2500,1,1,1,1]`
 		luciaMainEq = `[false,false,false,false,false,false,false,false]`
 		luciaItemsIdx = `[1,17,33,49,65,81,97,113,2,3,4,20,36,5]`
 	}
 
-	// Lucia wardrobe table 4 ($0x9098d12e): row 0=normal garment (0x22222222, parent=1), row 1=worn vest (parent=1), row 2=locker vest (parent=lockerIdx)
+	// Lucia wardrobe table 4 ($0x9098d12e): row 0=normal garment (0x0008a1ae, parent=1), row 1=worn vest (parent=1), row 2=locker vest (parent=lockerIdx)
 	lockerParentIdx := 3
 	if opts.emptyGarage {
 		lockerParentIdx = 2
 	}
-	luciaWardrobe := fmt.Sprintf(`"$0x9098d12e":{"$0xb4bfeab1":{"$content":"int64_array","$data":[30001,30002,30003]},"$0xc5730137":{"$content":"int_array","$data":[1,1,%d]},"$0xbe8e255c":{"$content":"int_array","$data":[572662306,%d,%d]},"$0x12ae4287":{"$content":"int_array","$data":[11111,%d,%d]},"$0xe3fead7a":{"$content":"int64_array","$data":[1,1,1]},"$0x63b44f39":[false,true,false],"$0x9dac6294":{"$content":"int_array","$data":[0,1155669136,0]}}`,
+	luciaWardrobe := fmt.Sprintf(`"$0x9098d12e":{"$0xb4bfeab1":{"$content":"int64_array","$data":[30001,30002,30003]},"$0xc5730137":{"$content":"int_array","$data":[1,1,%d]},"$0xbe8e255c":{"$content":"int_array","$data":[565678,%d,%d]},"$0x12ae4287":{"$content":"int_array","$data":[11111,%d,%d]},"$0xe3fead7a":{"$content":"int64_array","$data":[1,1,1]},"$0x63b44f39":[false,true,false],"$0x9dac6294":{"$content":"int_array","$data":[0,1155669136,0]}}`,
 		lockerParentIdx, vestLucia, vestLucia, SlotWardrobeArmorTorso, SlotLockerArmor01)
 
 	// Jason inv[1]: shares SAME sp_player UID, carries NO pocket consumables! ParentGuids=[sharedSPPlayerUID, 5002 (jason character root)]
@@ -104,9 +104,9 @@ func buildSaveGarageStyleSave(t *testing.T, opts struct {
 	looksJSON := fmt.Sprintf(`{"$0x7a47cb05":{"$0x9653b39d":{"$0x32fe6867":[{"$key":{"$data":"0x%08x"},"$0x6a7e136d":{"$data":"0x00000001"},"$0x05d6ce7c":[{"$key":{"$data":"0x00000001"},"$0xfb5bb20d":[{"$0x65121749":{"$data":"0x%08x"}},{"$0x65121749":{"$data":"0xabcdef01"}}]}],"$0x5e8a4ee1":[{"$0x45b925e3":0.000000,"$0x9f8e2fa0":0.000000,"$0x8034969a":false},{"$0x45b925e3":150.000000,"$0x9f8e2fa0":150.000000,"$0x8034969a":false}],"$0x65be54f8":true}]}}}`,
 		joaat.Hash("player_lucia"), vestLucia)
 
-	// Unlock list 0x7f587594 holds: garment 0x22222222 (572662306), weapon variant 0x11111111 (286331153), and hair cosmetic 0x12345678 (305419896) — ALL at state 0!
+	// Unlock list 0x7f587594 holds: verified garment 0x0008a1ae (565678), verified weapon variant kit 0x0094be96 (9748118), and non-allowlisted cosmetic 0x12345678 (305419896) — ALL at state 0!
 	unlock0JSON := `{"$0x7a47cb05":{"$0x6df5d2cf":{"$0xc17a88eb":{"$content":"int_array","$data":[11111]},"$0xd681b464":{"$content":"char_array","$data":[0]}}}}`
-	unlock1JSON := `{"$0x7a47cb05":{"$0x7f587594":{"$0xc17a88eb":{"$content":"int_array","$data":[572662306,286331153,305419896]},"$0xd681b464":{"$content":"char_array","$data":[0,0,0]}}}}`
+	unlock1JSON := `{"$0x7a47cb05":{"$0x7f587594":{"$0xc17a88eb":{"$content":"int_array","$data":[565678,9748118,305419896]},"$0xd681b464":{"$content":"char_array","$data":[0,0,0]}}}}`
 
 	blocks := []blk{
 		{BlockWorldClock, false, `{"$0x7a47cb05":{"$0x765fb4e3":{"$0x9ebbbabf":2026,"$0xbb64a995":10,"$0xdbcb068b":1,"$0xc8893d05":10,"$0xfb8c5018":0,"$0xae65d6cb":0}}}`},
@@ -430,7 +430,7 @@ func TestG8_ResetVestRemovesFromWardrobeAndCleansLockerParent(t *testing.T) {
 	inv0 := inv["$0x789bdd41"].([]any)[0].(map[string]any)
 	wsub := inv0["$0x9098d12e"].(map[string]any)
 	wItems := extractUint32Data(wsub["$0xbe8e255c"])
-	if len(wItems) != 1 || wItems[0] != 572662306 {
+	if len(wItems) != 1 || wItems[0] != 565678 {
 		t.Fatalf("G8 regression: expected only non-vest garment left in $0x9098d12e, got %v", wItems)
 	}
 	// Locker parent (6001) had ONLY the locker vest -> must be removed from ParentGuids $0xd558e4da!

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gta6-save-cli/internal/jsav"
 )
 
 func runCLI(args ...string) (int, string, string) {
@@ -139,19 +141,46 @@ func TestG13_BadValuesAndNoOpNeverReportAppliedOrBackup(t *testing.T) {
 	}
 }
 
-// TestG22_VersionAndHelpUpToDate verifies Bug G22.
+// TestG22_VersionAndHelpUpToDate verifies Bug G22 and v1.5.2 flags.
 func TestG22_VersionAndHelpUpToDate(t *testing.T) {
 	code, out, errStr := runCLI("--version")
-	if code != 0 || !strings.Contains(out, "1.5.1") {
-		t.Fatalf("G22 regression: expected version 1.5.1, got code=%d out=%q err=%q", code, out, errStr)
+	if code != 0 || !strings.Contains(out, "1.5.2") {
+		t.Fatalf("G22 regression: expected version 1.5.2, got code=%d out=%q err=%q", code, out, errStr)
 	}
 	code, help, errStr := runCLI("--help")
 	if code != 0 {
 		t.Fatalf("--help failed: %s", errStr)
 	}
-	for _, fl := range []string{"--house-stash", "--rainy-day", "--clear-cheat-flag", "--unlock-phone-apps", "--allow-before-ending", "--reset-vest", "--strip-outfit-hiders", "--unlock-state15", "--strip-trackers"} {
+	for _, fl := range []string{"--house-stash", "--rainy-day", "--clear-cheat-flag", "--unlock-phone-apps", "--allow-before-ending", "--reset-vest", "--strip-outfit-hiders", "--unlock-state15", "--make-spendable", "--unlock-tracker-removal", "--strip-trackers"} {
 		if !strings.Contains(help, fl) {
 			t.Fatalf("G22 regression: --help missing flag %s", fl)
 		}
+	}
+}
+
+// TestR6_AutosaveSizeLimitRefused verifies R6: editing an autosave (memory.dat)
+// that exceeds jsav.AutosaveMaxJSAVSize (2,080,000 bytes) is refused without writing.
+func TestR6_AutosaveSizeLimitRefused(t *testing.T) {
+	tmp := t.TempDir()
+	memPath := filepath.Join(tmp, "memory.dat")
+	// Build a valid JSAV v3 container padded over 2,080,000 bytes.
+	base := makeCLISave()
+	oversized := make([]byte, jsav.AutosaveMaxJSAVSize+1024)
+	copy(oversized, base)
+	if err := os.WriteFile(memPath, oversized, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errStr := runCLI("money", "--file", memPath, "--lucia-cash", "100", "--apply")
+	if code == 0 || !strings.Contains(errStr, "2080000") {
+		t.Fatalf("R6 regression: expected oversized memory.dat to be refused mentioning 2080000, got code=%d err=%q", code, errStr)
+	}
+	// Ensure no backup files were created and original bytes were untouched.
+	after, err := os.ReadFile(memPath)
+	if err != nil || !bytes.Equal(after, oversized) {
+		t.Fatalf("R6 regression: refused edit modified memory.dat on disk")
+	}
+	entries, _ := os.ReadDir(tmp)
+	if len(entries) != 1 {
+		t.Fatalf("R6 regression: refused edit created unexpected files: %d", len(entries))
 	}
 }
