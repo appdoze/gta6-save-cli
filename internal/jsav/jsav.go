@@ -220,8 +220,28 @@ func (c *Container) ReplaceBlocks(replacements map[uint32][]byte) ([]byte, error
 			return nil, fmt.Errorf("replacement for block 0x%08x is not a valid JSON object", h)
 		}
 	}
+	byIdx := make(map[int][]byte, len(replacements))
+	for i, e := range c.Entries {
+		if rep, ok := replacements[e.HashU32]; ok {
+			byIdx[i] = rep
+		}
+	}
+	return c.ReplaceBlocksByIndex(byIdx)
+}
 
-	// Build new JSON body by walking entries in offset order (they are strictly monotonic)
+// ReplaceBlocksByIndex splices one or more modified block bodies by exact table position (flat index),
+// so duplicate block hashes never overwrite the wrong block (G21), preserving exact Save Garage
+// jsav_padding (`2 + (-(body_end + 2)) % 16`, 2..17 zero bytes) and never shrinking below len(c.Raw) (G4).
+func (c *Container) ReplaceBlocksByIndex(replacements map[int][]byte) ([]byte, error) {
+	for idx, rep := range replacements {
+		if idx < 0 || idx >= len(c.Entries) {
+			return nil, fmt.Errorf("block index %d out of range (0..%d)", idx, len(c.Entries)-1)
+		}
+		tr := bytes.TrimSpace(rep)
+		if len(tr) < 2 || tr[0] != '{' || tr[len(tr)-1] != '}' || !json.Valid(tr) {
+			return nil, fmt.Errorf("replacement for block #%d is not a valid JSON object", idx)
+		}
+	}
 	var jsonBuf bytes.Buffer
 	newOffsets := make([]uint32, len(c.Entries))
 	newLengths := make([]uint32, len(c.Entries))
@@ -232,7 +252,7 @@ func (c *Container) ReplaceBlocks(replacements map[uint32][]byte) ([]byte, error
 			jsonBuf.Write(c.Raw[cursor:e.Offset])
 		}
 		newOffsets[i] = uint32(c.JSONStart + jsonBuf.Len())
-		if rep, ok := replacements[e.HashU32]; ok {
+		if rep, ok := replacements[i]; ok {
 			tr := bytes.TrimSpace(rep)
 			jsonBuf.Write(tr)
 			newLengths[i] = uint32(len(tr))
@@ -252,10 +272,15 @@ func (c *Container) ReplaceBlocks(replacements map[uint32][]byte) ([]byte, error
 
 	totalLen := c.JSONStart + jsonBuf.Len()
 	if c.Aligned16 {
-		// Rockstar JSAV v3 always ends with at least 1 NUL byte after "]\r\n}" before 16-byte alignment.
-		totalLen++
+		// G4: Match Save Garage engine/money.py:153-158 jsav_padding:
+		// a NUL byte plus 1..16 padding zeros to the next 16-byte boundary (2..17 zero bytes total),
+		// and never shrink below original len(c.Raw) (min_len).
+		totalLen += 2
 		if rem := totalLen % 16; rem != 0 {
 			totalLen += 16 - rem
+		}
+		if totalLen < len(c.Raw) {
+			totalLen = len(c.Raw)
 		}
 	}
 	out := make([]byte, totalLen)
@@ -384,11 +409,11 @@ func EditBlock(t Target, blockSel, dotPath, valueJSON string, createMissing, app
 	}
 	blockBytes := raw[e.Offset : e.Offset+e.Length]
 	fullPath := ExpandBlockPath(e, blockBytes, dotPath)
-	newBlock, oldVal, newVal, err := EditJSONPath(blockBytes, fullPath, valueJSON, createMissing)
+	newBlock, oldVal, newVal, err := EditJSONPathStrict(blockBytes, fullPath, valueJSON, createMissing)
 	if err != nil {
 		return nil, err
 	}
-	rebuilt, err := c.ReplaceBlocks(map[uint32][]byte{e.HashU32: newBlock})
+	rebuilt, err := c.ReplaceBlocksByIndex(map[int][]byte{e.Index: newBlock})
 	if err != nil {
 		return nil, err
 	}

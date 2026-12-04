@@ -26,6 +26,52 @@ func GetJSONPath(body []byte, dotPath string) (string, error) {
 	return strings.TrimSpace(string(body[sp.Start:sp.End])), nil
 }
 
+// EditJSONPathStrict behaves like EditJSONPath, but refuses replacing an existing value with a different JSON type
+// (e.g. replacing a number with a string or boolean, or an object with a scalar) — prevents corrupting GTA VI schemas (G21).
+func EditJSONPathStrict(body []byte, dotPath, valueJSON string, createMissing bool) (updated []byte, oldVal any, newVal any, err error) {
+	if dotPath == "" {
+		return nil, nil, nil, fmt.Errorf("dot path cannot be empty")
+	}
+	var trimmedVal bytes.Buffer
+	if err := json.Compact(&trimmedVal, []byte(valueJSON)); err != nil {
+		return nil, nil, nil, fmt.Errorf("invalid replacement JSON %q: %w", valueJSON, err)
+	}
+	decNew := json.NewDecoder(bytes.NewReader(trimmedVal.Bytes()))
+	decNew.UseNumber()
+	if err := decNew.Decode(&newVal); err != nil {
+		return nil, nil, nil, err
+	}
+	parts := strings.Split(dotPath, ".")
+	if sp, locErr := locatePathSpan(body, parts); locErr == nil {
+		var existing any
+		decOld := json.NewDecoder(bytes.NewReader(body[sp.Start:sp.End]))
+		decOld.UseNumber()
+		if decOld.Decode(&existing) == nil && existing != nil && newVal != nil {
+			if jsonKind(existing) != jsonKind(newVal) {
+				return nil, nil, nil, fmt.Errorf("type mismatch at %q: existing value is %s, refusing to overwrite with %s", dotPath, jsonKind(existing), jsonKind(newVal))
+			}
+		}
+	}
+	return EditJSONPath(body, dotPath, valueJSON, createMissing)
+}
+
+func jsonKind(v any) string {
+	switch v.(type) {
+	case json.Number, float64, int64, int:
+		return "number"
+	case string:
+		return "string"
+	case bool:
+		return "boolean"
+	case []any:
+		return "array"
+	case map[string]any:
+		return "object"
+	default:
+		return "null"
+	}
+}
+
 // EditJSONPath surgically splices replacement JSON into body at dotPath while preserving
 // all surrounding key order, float formatting, and whitespace byte-for-byte.
 func EditJSONPath(body []byte, dotPath, valueJSON string, createMissing bool) (updated []byte, oldVal any, newVal any, err error) {

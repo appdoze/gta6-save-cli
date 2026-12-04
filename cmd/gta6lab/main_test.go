@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,7 +26,7 @@ func makeCLISave() []byte {
 		{0xe528fe31, `{"$0x7a47cb05":{"$0xe528fe31":{"$0x4e97df33":3495461279,"$0x0c928991":{"$x":-100.000000,"$y":200.000000,"$z":5.000000},"$0x0834e1d0":80.000000,"$0x4802abf7":100.000000}}}`},
 		{0x22a87829, `{"$0x7a47cb05":{"$0x22a87829":{"$0xab1347a3":50,"$0x650b110b":1,"$0x5a51aa09":false}}}`},
 		{0x0635cbd9, `{"$0x7a47cb05":{"$0x0635cbd9":{"$0x50983a95":{"$content":"int_array","$data":[3545393521]},"$0x592f1d24":{"$content":"int_array","$data":[0,2926484514]},"$0x0d49085d":{"$0x92f37a48":{"$content":"int_array","$data":[0,0]},"$0x4d20ff5b":{"$content":"int_array","$data":[0,1]},"$0x450ce2f0":{"$content":"float_array","$data":[50.000000,75.000000]}}}}}`},
-		{0xd3f59a5e, `{"$0x7a47cb05":{"$0xd3f59a5e":{"$0x789bdd41":[{"$0xfc8f2620":{"$0xb4bfeab1":{"$content":"int64_array","$data":[1,2]},"$0xc5730137":{"$content":"int_array","$data":[0,0]},"$0xbe8e255c":{"$content":"int_array","$data":[2084597891,2084597891]},"$0x12ae4287":{"$content":"int_array","$data":[4163145158,867169743]},"$0xe3fead7a":{"$content":"int64_array","$data":[100,1000]}},"$0x6ebbccb1":{"$0xb4bfeab1":{"$content":"int64_array","$data":[10]},"$0xc5730137":{"$content":"int_array","$data":[1]},"$0xbe8e255c":{"$content":"int_array","$data":[1350756659]},"$0x12ae4287":{"$content":"int_array","$data":[1]}},"$0xc500ddf4":{"$0xb4bfeab1":{"$content":"int64_array","$data":[1]}}}]}}}`},
+		{0xd3f59a5e, `{"$0x7a47cb05":{"$0xd3f59a5e":{"$0x789bdd41":[{"$0xd558e4da":{"$content":"int64_array","$data":[1]},"$0xabb1e011":{"$content":"int_array","$data":[1,17,2,3]},"$0xfc8f2620":{"$0xb4bfeab1":{"$content":"int64_array","$data":[1,2]},"$0xc5730137":{"$content":"int_array","$data":[0,0]},"$0xbe8e255c":{"$content":"int_array","$data":[2084597891,2084597891]},"$0x12ae4287":{"$content":"int_array","$data":[4163145158,867169743]},"$0xe3fead7a":{"$content":"int64_array","$data":[100,1000]},"$0x63b44f39":[false,false]},"$0x6ebbccb1":{"$0xb4bfeab1":{"$content":"int64_array","$data":[10]},"$0xc5730137":{"$content":"int_array","$data":[0]},"$0xbe8e255c":{"$content":"int_array","$data":[1350756659]},"$0x12ae4287":{"$content":"int_array","$data":[1]}},"$0xc500ddf4":{"$0xb4bfeab1":{"$content":"int64_array","$data":[1]}}}]}}}`},
 	}
 	tableEnd := 16 + len(blks)*20
 	padHdr := (16 - (tableEnd % 16)) % 16
@@ -43,24 +44,21 @@ func makeCLISave() []byte {
 		jb.WriteString(b.s)
 	}
 	jb.WriteString("\r\n],\r\n\"ScriptSaveBlocks\":[\r\n]\r\n}")
-	var out bytes.Buffer
-	out.WriteString("JSAV")
-	_ = binary.Write(&out, binary.LittleEndian, uint32(3))
-	_ = binary.Write(&out, binary.LittleEndian, uint32(len(blks)))
-	_ = binary.Write(&out, binary.LittleEndian, uint32(0))
+	bodyEnd := jStart + jb.Len()
+	pad := 2 + ((16 - ((bodyEnd + 2) % 16)) % 16)
+	raw := make([]byte, bodyEnd+pad)
+	copy(raw[0:4], "JSAV")
+	binary.LittleEndian.PutUint32(raw[4:8], 3)
+	binary.LittleEndian.PutUint32(raw[8:12], uint32(len(blks)))
 	for i, b := range blks {
-		_ = binary.Write(&out, binary.LittleEndian, b.h)
-		_ = binary.Write(&out, binary.LittleEndian, uint32(1))
-		_ = binary.Write(&out, binary.LittleEndian, uint32(0))
-		_ = binary.Write(&out, binary.LittleEndian, offs[i])
-		_ = binary.Write(&out, binary.LittleEndian, lens[i])
+		base := 16 + i*20
+		binary.LittleEndian.PutUint32(raw[base:base+4], b.h)
+		binary.LittleEndian.PutUint32(raw[base+4:base+8], 1)
+		binary.LittleEndian.PutUint32(raw[base+12:base+16], offs[i])
+		binary.LittleEndian.PutUint32(raw[base+16:base+20], lens[i])
 	}
-	out.Write(make([]byte, padHdr))
-	out.Write(jb.Bytes())
-	if rem := out.Len() % 16; rem != 0 {
-		out.Write(make([]byte, 16-rem))
-	}
-	return out.Bytes()
+	copy(raw[jStart:], jb.Bytes())
+	return raw
 }
 
 func TestCLISmokeAllPhases(t *testing.T) {
@@ -93,5 +91,67 @@ func TestCLISmokeAllPhases(t *testing.T) {
 	}
 	if code, out, errStr := runCLI("undo", "--file", save, "--orig", "--apply"); code != 0 || !strings.Contains(out, `"restore_orig": true`) {
 		t.Fatalf("undo --orig failed: %d %s %s", code, out, errStr)
+	}
+}
+
+// TestG13_BadValuesAndNoOpNeverReportAppliedOrBackup verifies Bug G13.
+func TestG13_BadValuesAndNoOpNeverReportAppliedOrBackup(t *testing.T) {
+	savePath := filepath.Join(t.TempDir(), "SARC0000")
+	if err := os.WriteFile(savePath, makeCLISave(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Bad values must fail with non-zero exit code!
+	badInvocations := [][]string{
+		{"money", "--file", savePath, "--bank", "-5", "--apply"},
+		{"player", "--file", savePath, "--health", "NaN", "--apply"},
+		{"player", "--file", savePath, "--armour", "NaN", "--apply"},
+		{"complete", "--file", savePath, "--overall", "NaN", "--apply"},
+	}
+	for _, args := range badInvocations {
+		if code, out, _ := runCLI(args...); code == 0 {
+			t.Fatalf("G13 regression: expected %v to fail, got exit 0 (stdout=%s)", args, out)
+		}
+	}
+
+	// 2. No-op mutations (--house-stash, --rainy-day, --clear-cheat-flag missing in save) MUST report applied=false & create NO backup!
+	noopInvocations := [][]string{
+		{"money", "--file", savePath, "--house-stash", "5000", "--apply"},
+		{"money", "--file", savePath, "--rainy-day", "10000", "--apply"},
+		{"money", "--file", savePath, "--clear-cheat-flag", "--apply"},
+	}
+	for _, args := range noopInvocations {
+		code, out, errStr := runCLI(args...)
+		if code != 0 {
+			t.Fatalf("unexpected error for %v: %s", args, errStr)
+		}
+		var rep applyReport
+		if err := json.Unmarshal([]byte(out), &rep); err != nil {
+			t.Fatalf("decode report for %v: %v (raw=%s)", args, err, out)
+		}
+		if rep.Applied || rep.BackupPath != "" {
+			t.Fatalf("G13 regression: no-op %v reported applied=%v backup=%q", args, rep.Applied, rep.BackupPath)
+		}
+	}
+	entries, _ := os.ReadDir(filepath.Dir(savePath))
+	if len(entries) != 1 {
+		t.Fatalf("G13 regression: no-op runs created unexpected backup files: %d entries", len(entries))
+	}
+}
+
+// TestG22_VersionAndHelpUpToDate verifies Bug G22.
+func TestG22_VersionAndHelpUpToDate(t *testing.T) {
+	code, out, errStr := runCLI("--version")
+	if code != 0 || !strings.Contains(out, "1.5.1") {
+		t.Fatalf("G22 regression: expected version 1.5.1, got code=%d out=%q err=%q", code, out, errStr)
+	}
+	code, help, errStr := runCLI("--help")
+	if code != 0 {
+		t.Fatalf("--help failed: %s", errStr)
+	}
+	for _, fl := range []string{"--house-stash", "--rainy-day", "--clear-cheat-flag", "--unlock-phone-apps", "--allow-before-ending", "--reset-vest", "--strip-outfit-hiders", "--unlock-state15", "--strip-trackers"} {
+		if !strings.Contains(help, fl) {
+			t.Fatalf("G22 regression: --help missing flag %s", fl)
+		}
 	}
 }

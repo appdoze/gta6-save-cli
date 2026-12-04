@@ -85,14 +85,16 @@ func buildRichSyntheticSave(t *testing.T) []byte {
 	//   parent register $0xd558e4da: [-8752488186468253649]
 	//   master index $0xabb1e011: [1, 17, 3, 19]
 	invJSON := fmt.Sprintf(`{"$0x7a47cb05":{"$0xd3f59a5e":{"$0x789bdd41":[`+
-		`{"$0xd558e4da":{"$content":"int64_array","$data":[111,20]},"$0xabb1e011":{"$content":"int_array","$data":[1,17,33,49,65,81,2,18,3,19,35]},`+
+		`{"$0xd558e4da":{"$content":"int64_array","$data":[111,20,90001]},"$0xabb1e011":{"$content":"int_array","$data":[1,17,33,49,65,81,2,18,3,19,35,5]},`+
 		`"$0xfc8f2620":{"$0xb4bfeab1":{"$content":"int64_array","$data":[111,-8752488186468253649,222,333,444,445]},"$0xc5730137":{"$content":"int_array","$data":[0,0,0,0,0,1]},"$0xbe8e255c":{"$content":"int_array","$data":[2084597891,2084597891,2084597891,2084597891,%d,777]},"$0x12ae4287":{"$content":"int_array","$data":[4163145158,867169743,2474250864,989608312,2953934914,12345]},"$0xe3fead7a":{"$content":"int64_array","$data":[500,10000,1000,50000,12,1]},"$0x63b44f39":[false,false,false,false,false,false]},`+
-		`"$0x6ebbccb1":{"$0xb4bfeab1":{"$content":"int64_array","$data":[10,20]},"$0xc5730137":{"$content":"int_array","$data":[0,0]},"$0xbe8e255c":{"$content":"int_array","$data":[1350756659,2549094281]},"$0x12ae4287":{"$content":"int_array","$data":[%d,%d]},"$0xd65b1f97":{"$content":"int_array","$data":[286331153,572662306]},"$0x63b44f39":[false,false],"$0x953769aa":[true,true]},`+
-		`"$0xc500ddf4":{"$0xb4bfeab1":{"$content":"int64_array","$data":[1001,1002,1003]},"$0xc5730137":{"$content":"int_array","$data":[0,0,0]}}},`+
-		`{"$0xd558e4da":{"$content":"int64_array","$data":[-8752488186468253649]},"$0xabb1e011":{"$content":"int_array","$data":[1,17,3,19]},`+
+		`"$0x6ebbccb1":{"$0xb4bfeab1":{"$content":"int64_array","$data":[10,20]},"$0xc5730137":{"$content":"int_array","$data":[0,0]},"$0xbe8e255c":{"$content":"int_array","$data":[1350756659,2549094281]},"$0x12ae4287":{"$content":"int_array","$data":[%d,%d]},"$0xd65b1f97":{"$content":"int_array","$data":[286331153,572662306]},"$0x28ce0fff":{"$content":"int_array","$data":[48,48]},"$0x851442d9":{"$content":"int_array","$data":[1001,1002]},"$0x63b44f39":[false,false],"$0x953769aa":[true,true]},`+
+		`"$0xc500ddf4":{"$0xb4bfeab1":{"$content":"int64_array","$data":[1001,1002,1003]},"$0xc5730137":{"$content":"int_array","$data":[0,0,0]}},`+
+		`"$0x1085013f":{"$0xb4bfeab1":{"$content":"int64_array","$data":[90001]},"$0xc5730137":{"$content":"int_array","$data":[2]},"$0xbe8e255c":{"$content":"int_array","$data":[%d]},"$0x12ae4287":{"$content":"int_array","$data":[%d]}}},`+
+		`{"$0xd558e4da":{"$content":"int64_array","$data":[-8752488186468253649,90002]},"$0xabb1e011":{"$content":"int_array","$data":[1,17,3,19,5]},`+
 		`"$0xfc8f2620":{"$0xb4bfeab1":{"$content":"int64_array","$data":[-8752488186468253649,555]},"$0xc5730137":{"$content":"int_array","$data":[0,0]},"$0xbe8e255c":{"$content":"int_array","$data":[2084597891,%d]},"$0x12ae4287":{"$content":"int_array","$data":[4163145158,2953934914]},"$0xe3fead7a":{"$content":"int64_array","$data":[250,1]},"$0x63b44f39":[false,false]},`+
-		`"$0xc500ddf4":{"$0xb4bfeab1":{"$content":"int64_array","$data":[2001,2002]},"$0xc5730137":{"$content":"int_array","$data":[0,0]}}}`+
-		`]}}}`, ammoPistol, slotVeh0, slotVeh1, ammoRPG)
+		`"$0xc500ddf4":{"$0xb4bfeab1":{"$content":"int64_array","$data":[2001,2002]},"$0xc5730137":{"$content":"int_array","$data":[0,0]}},`+
+		`"$0x1085013f":{"$0xb4bfeab1":{"$content":"int64_array","$data":[90002]},"$0xc5730137":{"$content":"int_array","$data":[1]},"$0xbe8e255c":{"$content":"int_array","$data":[%d]},"$0x12ae4287":{"$content":"int_array","$data":[%d]}}}`+
+		`]}}}`, ammoPistol, slotVeh0, slotVeh1, itemCharacterRoot, slotCharacterRoot[0], ammoRPG, itemCharacterRoot, slotCharacterRoot[1])
 
 	paramKey := "$" + joaat.FormatHex(joaat.Hash("pSaveParam"))
 	blocks := []blk{
@@ -249,7 +251,7 @@ func TestAllFivePhasesEndToEnd(t *testing.T) {
 		UnlockSets:    []string{"cheats"},
 		Armory:        &ArmoryEdit{RefillSafeAmmo: true, GrantAllTools: true},
 		RemoveAir:     true,
-		Plates:        map[int]string{0: "GTA6LAB"},
+		Plates:        map[int]string{0: "GTA  LAB"},
 		Completion:    &CompletionEdit{OverallPercent: &v100, StoryPercent: &v100},
 	}
 
@@ -281,8 +283,8 @@ func TestAllFivePhasesEndToEnd(t *testing.T) {
 	if after.Inventory.GarageVehicles != 1 || after.Inventory.AircraftCount != 0 {
 		t.Fatalf("expected aircraft removed leaving 1 vehicle, got %+v", after.Inventory)
 	}
-	if after.Inventory.Vehicles[0].Plate != "GTA6LAB" {
-		t.Fatalf("expected plate GTA6LAB, got %q", after.Inventory.Vehicles[0].Plate)
+	if after.Inventory.Vehicles[0].Plate != "GTA  LAB" {
+		t.Fatalf("expected plate GTA  LAB, got %q", after.Inventory.Vehicles[0].Plate)
 	}
 
 	// Verify removed aircraft's payload was ALSO removed from 0x7e56d644 AND Rhino's CRC32 was updated!
@@ -347,11 +349,11 @@ func TestAllFivePhasesEndToEnd(t *testing.T) {
 
 	// Phase 4 Donor Export + Transplant
 	donorCar, err := ExportVehicleDonor(edited, 0)
-	if err != nil || donorCar.Plate != "GTA6LAB" {
+	if err != nil || donorCar.Plate != "GTA  LAB" {
 		t.Fatalf("ExportVehicleDonor failed: %+v err=%v", donorCar, err)
 	}
 	transplanted, tActs, err := Transplant(edited, orig, []string{"clock", "challenges"})
-	if err != nil || len(tActs) != 2 {
+	if err != nil || len(tActs) < 3 {
 		t.Fatalf("Transplant failed: acts=%v err=%v", tActs, err)
 	}
 	tRep, err := Inspect(transplanted, "trans", false)
@@ -403,7 +405,15 @@ func TestV13FogConsumablesGarageAddAndPresets(t *testing.T) {
 	if _, _, err := AddStockVehicle(consSave, StockVehicleInput{ModelHash: 0x76a6c58c, Name: "015A", Aircraft: false, PS5Sure: true}, false, false); err == nil {
 		t.Fatal("expected aircraft 015A refused via RiskyAircraftModels even if Aircraft flag false")
 	}
-	withCar, msg, err := AddStockVehicle(consSave, StockVehicleInput{ModelHash: 0x00abb0c0, ItemHash: 0x12345678, Name: "Carbon RS", Aircraft: false, PS5Sure: true}, false, false)
+	withCar, msg, err := AddStockVehicle(consSave, StockVehicleInput{
+		ModelHash: 0x00abb0c0,
+		ItemHash:  0x12345678,
+		SpecHash:  0xdeadbeef,
+		Parts:     []uint32{0x11111111, 0x22222222},
+		Name:      "Carbon RS",
+		Aircraft:  false,
+		PS5Sure:   true,
+	}, false, false)
 	if err != nil || msg == "" {
 		t.Fatalf("AddStockVehicle failed: msg=%q err=%v", msg, err)
 	}
@@ -446,7 +456,14 @@ func TestV13FogConsumablesGarageAddAndPresets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RemoveVehicles(all) failed: %v", err)
 	}
-	reAdded, _, err := AddStockVehicle(emptyGarage, StockVehicleInput{ModelHash: 0x00abb0c0, ItemHash: 0x12345678, Name: "Carbon RS", PS5Sure: true}, false, false)
+	reAdded, _, err := AddStockVehicle(emptyGarage, StockVehicleInput{
+		ModelHash: 0x00abb0c0,
+		ItemHash:  0x12345678,
+		SpecHash:  0xdeadbeef,
+		Parts:     []uint32{0x11111111, 0x22222222},
+		Name:      "Carbon RS",
+		PS5Sure:   true,
+	}, false, false)
 	if err != nil {
 		t.Fatalf("AddStockVehicle on empty garage failed: %v", err)
 	}
@@ -587,13 +604,16 @@ func TestBlueprintV15Upgrades(t *testing.T) {
 		{BlockActivePed, `{"$0x7a47cb05":{"$0xe528fe31":{"$0x4e97df33":3495461279,"$0x0834e1d0":100.0,"$0x4802abf7":100.0,"$0x0c928991":{"$x":1.0,"$y":2.0,"$z":3.0}}}}`},
 		{BlockPlayer, `{"$0x7a47cb05":{"$0x22a87829":{"$0xab1347a3":50,"$0x650b110b":2,"$0x5a51aa09":true,"$0xa166f47a":true}}}`},
 		{BlockPhone, `{"$0x7a47cb05":{"$0x96f1a1c3":{"$0x87435872":{"$0x13964c2c":3},"$0x1786051b":{"$0x13964c2c":1}}}}`},
-		{BlockToolsUnlock, fmt.Sprintf(`{"$0x7a47cb05":{"$0x7f587594":{"$0xc17a88eb":{"$content":"int_array","$data":[%d,%d,%d]},"$0xd681b464":{"$content":"int_array","$data":[0,0,0]}}}}`, CheatSuperJumpID, StoryCheatMarker, uint32(0x11223344))},
+		{BlockToolsUnlock, fmt.Sprintf(`{"$0x7a47cb05":{"$0x7f587594":{"$0xc17a88eb":{"$content":"int_array","$data":[%d,%d,%d,%d]},"$0xd681b464":{"$content":"int_array","$data":[0,0,0,0]}}}}`, CheatSuperJumpID, StoryCheatMarker, uint32(0x11223344), uint32(0x55667788))},
 		{BlockChallenges, `{"$0x7a47cb05":{"$0x3000010d":{"$0x0d01aa6b":[{"$0xe3232852":{"$data":"0xd6d53427"},"$0x272d68ad":[{"$0x5b6d61b8":false}]}]}}}`},
-		{BlockLooks, `{"$0x7a47cb05":{"$0x9653b39d":{"$0x32fe6867":[{"$0x11111111":[{"$0x65121749":{"$data":"0xd63d6549"}},{"$0x65121749":{"$data":"0xabcdef01"}}]}],"$0x5e8a4ee1":[{"$0x45b925e3":150.0,"$0x9f8e2fa0":150.0}]}}}`},
+		{BlockLooks, fmt.Sprintf(`{"$0x7a47cb05":{"$0x9653b39d":{"$0x32fe6867":[{"$key":{"$data":"0x%08x"},"$0x6a7e136d":{"$data":"0x00000001"},"$0x05d6ce7c":[{"$key":{"$data":"0x00000001"},"$0xfb5bb20d":[{"$0x65121749":{"$data":"0xd63d6549"}},{"$0x65121749":{"$data":"0x%08x"}},{"$0x65121749":{"$data":"0xabcdef01"}}]}],"$0x5e8a4ee1":[{"$0x45b925e3":150.0,"$0x9f8e2fa0":150.0,"$0x8034969a":false}],"$0x65be54f8":true}]}}}`,
+			joaat.Hash("player_lucia"), joaat.Hash("garment_s01_armortorsomilitary_fr1_000_001"))},
 		{BlockVehPayloads, fmt.Sprintf(`{"$0x7a47cb05":{"$0x7e56d644":{"$0x74b31be3":[{"$0x1b60404d":9001,"$0x5405a4f4":%d,"$0x08ccb621":{"$content":"byte_array","$data":%s}}]}}}`, initCRC, formatInt64ArrayJSON(blobInts))},
-		{BlockVehTracking, `{"$0x7a47cb05":{"$0x39f9d084":{"$0x0e889caa":{"$content":"int64_array","$data":[77777]},"$0x7babc747":{"$content":"int64_array","$data":[77777]}}}}`},
-		{BlockInventory, fmt.Sprintf(`{"$0x7a47cb05":{"$0xd3f59a5e":{"$0x789bdd41":[{"$0xd558e4da":{"$content":"int64_array","$data":[100,200,300]},"$0xabb1e011":{"$content":"int64_array","$data":[1,17,33,49,65,81,2]},"$0xfc8f2620":{"$0xb4bfeab1":{"$content":"int64_array","$data":[100,200,300,400,500,600]},"$0xc5730137":{"$content":"int_array","$data":[0,0,1,2,0,0]},"$0xbe8e255c":{"$content":"int_array","$data":[%d,%d,%d,%d,%d,%d]},"$0x12ae4287":{"$content":"int_array","$data":[0,0,0,0,%d,0]},"$0xe3fead7a":{"$content":"int64_array","$data":[1,1,1000,500,1,1]}},"$0x6ebbccb1":{"$0xb4bfeab1":{"$content":"int64_array","$data":[77777]},"$0xc5730137":{"$content":"int_array","$data":[0]},"$0xbe8e255c":{"$content":"int_array","$data":[%d]},"$0x12ae4287":{"$content":"int_array","$data":[0]},"$0xe3fead7a":{"$content":"int64_array","$data":[1]},"$0xd65b1f97":{"$content":"int_array","$data":[9001]}}}]}}}`,
-			ItemHouseStash, ItemRainyDayFund, ItemMoneyCat, ItemMoneyCat, uint32(0x11223344), uint32(0x11223344), SlotWardrobeArmorTorso, uint32(0x30261540))},
+		{BlockVehTracking, `{"$0x24d043f2":{"$0x39f9d084":{"$0x45a134ec":{"$0x0e889caa":[{"$0xfc9de891":55555},{"$0xfc9de891":99999}],"$0x7babc747":[{"$0xfc9de891":55555}]}}}}`},
+		{BlockInventory, fmt.Sprintf(`{"$0x7a47cb05":{"$0xd3f59a5e":{"$0x789bdd41":[{"$0xd558e4da":{"$content":"int64_array","$data":[100,200,300,800]},"$0xabb1e011":{"$content":"int64_array","$data":[1,17,33,49,65,81,2,4,20]},"$0xfc8f2620":{"$0xb4bfeab1":{"$content":"int64_array","$data":[100,200,300,400,500,800]},"$0xc5730137":{"$content":"int_array","$data":[0,0,1,2,0,0]},"$0xbe8e255c":{"$content":"int_array","$data":[%d,%d,%d,%d,%d,%d]},"$0x12ae4287":{"$content":"int_array","$data":[0,0,0,0,0,0]},"$0xe3fead7a":{"$content":"int64_array","$data":[1,1,1000,500,1,1]}},"$0x6ebbccb1":{"$0xb4bfeab1":{"$content":"int64_array","$data":[77777]},"$0xc5730137":{"$content":"int_array","$data":[0]},"$0xbe8e255c":{"$content":"int_array","$data":[%d]},"$0x12ae4287":{"$content":"int_array","$data":[0]},"$0xe3fead7a":{"$content":"int64_array","$data":[1]},"$0xd65b1f97":{"$content":"int_array","$data":[9001]},"$0x851442d9":{"$content":"int_array","$data":[55555]}},"$0x9098d12e":{"$0xb4bfeab1":{"$content":"int64_array","$data":[901,902]},"$0xc5730137":{"$content":"int_array","$data":[0,3]},"$0xbe8e255c":{"$content":"int_array","$data":[%d,%d]},"$0x12ae4287":{"$content":"int_array","$data":[0,%d]},"$0xe3fead7a":{"$content":"int64_array","$data":[1,1]},"$0x63b44f39":[false,true]}}]}}}`,
+			ItemHouseStash, ItemRainyDayFund, ItemMoneyCat, ItemMoneyCat, uint32(0x55667788), joaat.Hash("container_locker"),
+			uint32(0x30261540),
+			uint32(0x11223344), joaat.Hash("garment_s01_armortorsomilitary_fr1_000_001"), SlotWardrobeArmorTorso)},
 	}
 	scriptBlks := []blkSpec{
 		{BlockInitialSpawn, `{"$0x24d043f2":{"$0xec2a7ce9":{"$0x45a134ec":{"$0xdee94c27":{"$0x2118c848":{"$x":1.0,"$y":2.0,"$z":3.0},"$0x72f469e2":3495461279}}}}}`},
@@ -648,7 +668,7 @@ func TestBlueprintV15Upgrades(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnableCheatsBeforeEnding: %v", err)
 	}
-	// 2. Unlock owned garments/variants state 0 -> 15
+	// 2. Unlock owned garments/variants state 0 -> 15 (G9: clothes 0x11223344 -> 15, non-clothing main-list 0x55667788 stays 0!)
 	cur, _, err = UnlockOwnedItemsState15(cur)
 	if err != nil {
 		t.Fatalf("UnlockOwnedItemsState15: %v", err)
@@ -656,8 +676,8 @@ func TestBlueprintV15Upgrades(t *testing.T) {
 	cCheck, _ := jsav.Parse(cur)
 	uBody, _, _ := cCheck.DecodeBlock(BlockToolsUnlock)
 	uStates := extractInt64Data(uBody["$0xd681b464"])
-	if len(uStates) != 3 || (uStates[0]&2) == 0 || (uStates[1]&2) == 0 || uStates[2] != 15 {
-		t.Fatalf("expected [SuperJump=2, StoryMarker=2, OwnedItem=15], got %v", uStates)
+	if len(uStates) != 4 || (uStates[0]&2) == 0 || (uStates[1]&2) == 0 || uStates[2] != 15 || uStates[3] != 0 {
+		t.Fatalf("expected [SuperJump=2, StoryMarker=2, Garment=15, NonClothing=0], got %v", uStates)
 	}
 
 	// 3. Money: clear cheat flag + house stash + rainy day fund
@@ -742,9 +762,11 @@ func TestBlueprintV15Upgrades(t *testing.T) {
 	}
 	cCheck, _ = jsav.Parse(cur)
 	trBody, _, _ := cCheck.DecodeBlock(BlockVehTracking)
-	pers := extractInt64Data(trBody["$0x0e889caa"])
-	lastD := extractInt64Data(trBody["$0x7babc747"])
-	if pers[0] != 0 || lastD[0] != -1 {
-		t.Fatalf("expected ScriptVehicleTracking cleaned (0, -1), got (%d, %d)", pers[0], lastD[0])
+	trInner := trBody["$0x45a134ec"].(map[string]any)
+	list0e := trInner["$0x0e889caa"].([]any)
+	sRem, _ := asInt64(list0e[0].(map[string]any)["$0xfc9de891"])
+	sLast, _ := asInt64(trInner["$0x7babc747"].([]any)[0].(map[string]any)["$0xfc9de891"])
+	if len(list0e) != 1 || sRem != 99999 || sLast != -1 {
+		t.Fatalf("expected ScriptVehicleTracking cleaned (0x0e889caa=[99999], 0x7babc747=[-1]), got len=%d sRem=%d sLast=%d", len(list0e), sRem, sLast)
 	}
 }

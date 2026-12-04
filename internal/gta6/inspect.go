@@ -13,25 +13,25 @@ import (
 
 // Summary is a rich read-only inspection report for a decoded GTA VI JSAV save.
 type Summary struct {
-	File            string          `json:"file"`
-	Version         uint32          `json:"version"`
-	SizeBytes       int             `json:"size_bytes"`
-	Aligned16       bool            `json:"aligned_16"`
-	SHA256          string          `json:"sha256"`
-	CodeBlocks      int             `json:"code_blocks"`
-	ScriptBlocks    int             `json:"script_blocks"`
-	ActiveCharacter string          `json:"active_character,omitempty"`
-	WorldClock      string          `json:"world_clock,omitempty"`
-	Coords          *[3]float64     `json:"coords,omitempty"`
-	HealthStat      *HealthMeters   `json:"health_meters,omitempty"`
-	Money           MoneySummary    `json:"money"`
-	Completion      CompletionInfo  `json:"completion"`
-	Relationship    *Relationship   `json:"relationship,omitempty"`
-	FogOfWar        *FogSummary     `json:"fog_of_war,omitempty"`
-	Inventory       InventoryInfo   `json:"inventory"`
-	Tools           []ToolStatus    `json:"tools,omitempty"`
-	Challenges      []ChallengeSet  `json:"challenges,omitempty"`
-	Doctor          DoctorReport    `json:"doctor"`
+	File            string         `json:"file"`
+	Version         uint32         `json:"version"`
+	SizeBytes       int            `json:"size_bytes"`
+	Aligned16       bool           `json:"aligned_16"`
+	SHA256          string         `json:"sha256"`
+	CodeBlocks      int            `json:"code_blocks"`
+	ScriptBlocks    int            `json:"script_blocks"`
+	ActiveCharacter string         `json:"active_character,omitempty"`
+	WorldClock      string         `json:"world_clock,omitempty"`
+	Coords          *[3]float64    `json:"coords,omitempty"`
+	HealthStat      *HealthMeters  `json:"health_meters,omitempty"`
+	Money           MoneySummary   `json:"money"`
+	Completion      CompletionInfo `json:"completion"`
+	Relationship    *Relationship  `json:"relationship,omitempty"`
+	FogOfWar        *FogSummary    `json:"fog_of_war,omitempty"`
+	Inventory       InventoryInfo  `json:"inventory"`
+	Tools           []ToolStatus   `json:"tools,omitempty"`
+	Challenges      []ChallengeSet `json:"challenges,omitempty"`
+	Doctor          DoctorReport   `json:"doctor"`
 }
 
 type HealthMeters struct {
@@ -68,14 +68,14 @@ type FogSummary struct {
 }
 
 type VehicleEntry struct {
-	Index      int    `json:"index"`
-	UID        int64  `json:"uid"`
-	ModelHash  string `json:"model_hash"`
-	Name       string `json:"name"`
-	SlotHash   string `json:"slot_hash"`
-	ParentRow  int64  `json:"parent_row"`
-	Plate      string `json:"plate,omitempty"`
-	Aircraft   bool   `json:"aircraft_risk,omitempty"`
+	Index     int    `json:"index"`
+	UID       int64  `json:"uid"`
+	ModelHash string `json:"model_hash"`
+	Name      string `json:"name"`
+	SlotHash  string `json:"slot_hash"`
+	ParentRow int64  `json:"parent_row"`
+	Plate     string `json:"plate,omitempty"`
+	Aircraft  bool   `json:"aircraft_risk,omitempty"`
 }
 
 type InventoryInfo struct {
@@ -538,8 +538,14 @@ func findDuplicateInventoryUIDs(inv map[string]any) []int64 {
 			if !ok {
 				continue
 			}
-			for _, u := range extractInt64Data(sub["$0xb4bfeab1"]) {
+			uids := extractInt64Data(sub["$0xb4bfeab1"])
+			items := extractUint32Data(sub["$0xbe8e255c"])
+			for i, u := range uids {
 				if u == 0 {
+					continue
+				}
+				// G1: Never report the normal shared sp_player root row (item 0x48c58e62) as a duplicate!
+				if i < len(items) && items[i] == ItemSPPlayer {
 					continue
 				}
 				k := uint64(u)

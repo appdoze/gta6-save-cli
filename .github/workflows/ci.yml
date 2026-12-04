@@ -25,6 +25,17 @@ jobs:
             echo "go.mod must have zero third-party dependencies"
             exit 1
           fi
+      - name: Check formatting (gofmt)
+        shell: bash
+        run: |
+          unfmt=$(gofmt -l .)
+          if [ -n "$unfmt" ]; then
+            echo "Files not formatted with gofmt:"
+            echo "$unfmt"
+            exit 1
+          fi
+      - name: Run go vet
+        run: go vet ./...
       - name: Run Go tests with race detector
         run: go test -race -count=1 -cover ./...
       - name: Build binary

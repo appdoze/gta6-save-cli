@@ -67,7 +67,7 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 ```powershell
 .\bin\gta6lab.exe garage --file .\SARC0000 --list
 .\bin\gta6lab.exe garage --file .\SARC0000 --add-car "Carbon RS" --apply
-.\bin\gta6lab.exe garage --file .\SARC0000 --set-plate-idx 30 --plate "GTA6LAB" --apply
+.\bin\gta6lab.exe garage --file .\SARC0000 --set-plate-idx 30 --plate "GTA  LAB" --apply
 .\bin\gta6lab.exe garage --file .\SARC0000 --strip-trackers --apply
 .\bin\gta6lab.exe garage --file .\SARC0000 --remove-aircraft --apply
 .\bin\gta6lab.exe garage --file .\SARC0000 --export-idx 30 --out .\rhino_donor.json
@@ -92,8 +92,8 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 .\bin\gta6lab.exe asav-encrypt --file .\SARC0006.jsav --template .\SARC0006.asav --key-file .\my_keys.json --out .\SARC0006_new.asav
 ```
 
-### Unified 7-Source Catalog & Local REST API
-Sync and query **all 7 GTA VI community sources** (`six.mics.dev`, `NotHGM/gta6-hash-database`, `Eizovoid/GTA-VI-61-CheatCodes-Unlocker`, `xenoverse2saveeditor.fun`, `spk-c/ViceHex`, `NotHGM/save-garage`, `NeonTideVI/neon-tide`) locally — and automatically enrich `inspect --full`, `garage --list`, `blocks`, and `hash` with decoded names!
+### Unified Data Catalog & Local REST API
+Sync and query **all 8 GTA VI community sources** (`six.mics.dev`, `NotHGM/gta6-hash-database`, `Eizovoid/GTA-VI-61-CheatCodes-Unlocker`, `xenoverse2saveeditor.fun`, `spk-c/ViceHex`, `NotHGM/save-garage`, `NeonTideVI/neon-tide`, `Starocean101`) locally — and automatically enrich `inspect --full`, `garage --list`, `blocks`, and `hash` with decoded names!
 ```powershell
 # Sync all 7 core sources (~12 MB) into ~/.gta6lab/catalog (add --sources full to also pull the 149 MB 2.42M community hash shards)
 .\bin\gta6lab.exe catalog-sync --sources all
@@ -117,5 +117,6 @@ Sync and query **all 7 GTA VI community sources** (`six.mics.dev`, `NotHGM/gta6-
 REST endpoints: `/api/v1/health`, `/api/v1/sources`, `POST /api/v1/sync`, `/api/v1/hash/{hash}`, `/api/v1/joaat?name=...`, `/api/v1/search?q=&category=`, `/api/v1/sections`, `/api/v1/vehicles`, `/api/v1/vehicle-builds`, `/api/v1/weapons`, `/api/v1/cheats`, `/api/v1/consumables`, `/api/v1/trophies`, `/api/v1/fog-regions`, `/api/v1/garments`, `/api/v1/outfits`, `/api/v1/places`, `/api/v1/explorer`, `/api/v1/save/inspect`, `/api/v1/save/doctor`, `/api/v1/save/blocks`, `/api/v1/save/garage`, `POST /api/v1/save/recipe`, `POST /api/v1/save/preset`, `POST /api/v1/save/reveal-map`, `POST /api/v1/save/consumables`, `POST /api/v1/save/add-car`.
 
 ## License & Attribution
+- Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage).
 - SPDX-License-Identifier: `GPL-3.0-or-later` (see [NOTICE](NOTICE) for upstream GTA VI community data attributions and licensing).
 

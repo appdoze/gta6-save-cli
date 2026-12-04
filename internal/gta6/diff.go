@@ -21,19 +21,19 @@ type BlockDiff struct {
 
 // DiffReport is a semantic + block-level comparison of two decoded GTA VI JSAV saves.
 type DiffReport struct {
-	FileA          string            `json:"file_a"`
-	FileB          string            `json:"file_b"`
-	Identical      bool              `json:"identical"`
-	SizeA          int               `json:"size_a"`
-	SizeB          int               `json:"size_b"`
-	MoneyDelta     map[string]int64  `json:"money_delta,omitempty"`
-	CompletionDiff map[string]string `json:"completion_diff,omitempty"`
-	WorldDiff      map[string]string `json:"world_diff,omitempty"`
-	FogDelta       int               `json:"fog_regions_delta,omitempty"`
-	VehiclesAdded  []string          `json:"vehicles_added,omitempty"`
-	VehiclesRemoved []string         `json:"vehicles_removed,omitempty"`
-	ChallengeDiffs []string          `json:"challenge_diffs,omitempty"`
-	ChangedBlocks  []BlockDiff       `json:"changed_blocks"`
+	FileA           string            `json:"file_a"`
+	FileB           string            `json:"file_b"`
+	Identical       bool              `json:"identical"`
+	SizeA           int               `json:"size_a"`
+	SizeB           int               `json:"size_b"`
+	MoneyDelta      map[string]int64  `json:"money_delta,omitempty"`
+	CompletionDiff  map[string]string `json:"completion_diff,omitempty"`
+	WorldDiff       map[string]string `json:"world_diff,omitempty"`
+	FogDelta        int               `json:"fog_regions_delta,omitempty"`
+	VehiclesAdded   []string          `json:"vehicles_added,omitempty"`
+	VehiclesRemoved []string          `json:"vehicles_removed,omitempty"`
+	ChallengeDiffs  []string          `json:"challenge_diffs,omitempty"`
+	ChangedBlocks   []BlockDiff       `json:"changed_blocks"`
 }
 
 // Diff compares two GTA VI JSAV saves semantically and block-by-block.

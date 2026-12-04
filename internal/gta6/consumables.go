@@ -7,10 +7,21 @@ import (
 	"strconv"
 	"strings"
 
+	"gta6-save-cli/internal/joaat"
 	"gta6-save-cli/internal/jsav"
 )
 
 const SlotPocket uint32 = 0xdfb35a06
+
+// Character root item & slot hashes for pocket consumable parenting
+// (Save Garage engine/guns.py:86-87,196 and engine/consumables.py:152).
+var (
+	itemCharacterRoot = joaat.Hash("character")
+	slotCharacterRoot = [2]uint32{
+		joaat.Hash("slotid_character_0"), // Lucia (inv[0])
+		joaat.Hash("slotid_character_1"), // Jason (inv[1])
+	}
+)
 
 // ConsumableItem defines one PS5-confirmed carried consumable and its game cap.
 type ConsumableItem struct {
@@ -106,12 +117,66 @@ func MaxConsumables(raw []byte, items []ConsumableItem) ([]byte, []string, error
 			}
 		}
 		if pocketParent < 0 {
-			// Fall back to parent register 0 (root container) if valid
+			// G7: Find this character's own root row (item "character", slot slotid_character_0/1
+			// in list 5 $0x1085013f; Save Garage engine/guns.py:86-87,196 & consumables.py:152)
+			// and resolve its GUID in ParentGuids ($0xd558e4da) instead of blindly falling back to 0.
 			reg := extractInt64Data(cm["$0xd558e4da"])
-			if len(reg) > 0 {
-				pocketParent = 0
-				tplRow = 0
+			charSub, hasCharSub := cm["$0x1085013f"].(map[string]any)
+			var rootUID int64
+			foundRoot := false
+			if hasCharSub {
+				cUIDs := extractInt64Data(charSub["$0xb4bfeab1"])
+				cItems := extractUint32Data(charSub["$0xbe8e255c"])
+				cSlots := extractUint32Data(charSub["$0x12ae4287"])
+				wantSlot := slotCharacterRoot[invIdx]
+				for i := 0; i < len(cUIDs) && i < len(cItems) && i < len(cSlots); i++ {
+					if cItems[i] == itemCharacterRoot && cSlots[i] == wantSlot {
+						rootUID = cUIDs[i]
+						foundRoot = true
+						break
+					}
+				}
+				if !foundRoot {
+					for i := 0; i < len(cUIDs) && i < len(cItems); i++ {
+						if cItems[i] == itemCharacterRoot {
+							rootUID = cUIDs[i]
+							foundRoot = true
+							break
+						}
+					}
+				}
 			}
+			if foundRoot {
+				for idx, g := range reg {
+					if g == rootUID {
+						pocketParent = int64(idx)
+						break
+					}
+				}
+				if pocketParent < 0 {
+					// Append the character's root GUID to ParentGuids ($0xd558e4da), matching Save Garage money.py:614
+					reg = append(reg, rootUID)
+					pocketParent = int64(len(reg) - 1)
+					regPath := fmt.Sprintf("$0x789bdd41.%d.$0xd558e4da.$data", invIdx)
+					if _, isArr := cm["$0xd558e4da"].([]any); isArr {
+						regPath = fmt.Sprintf("$0x789bdd41.%d.$0xd558e4da", invIdx)
+					}
+					p := jsav.ExpandBlockPath(ent, cur, regPath)
+					cur, _, _, err = jsav.EditJSONPath(cur, p, formatInt64ArrayJSON(reg), false)
+					if err != nil {
+						return nil, nil, fmt.Errorf("consumables inv[%d] parent register: %w", invIdx, err)
+					}
+				}
+			}
+			// Never fall back blindly to parent 0 when the character's own root row is missing
+			if pocketParent < 0 {
+				who := "Lucia"
+				if invIdx == 1 {
+					who = "Jason"
+				}
+				return nil, nil, fmt.Errorf("cannot add consumables for %s: no existing pocket rows and character root row (0x%08x) missing from $0x1085013f", who, itemCharacterRoot)
+			}
+			tplRow = 0
 		}
 
 		type newRow struct {

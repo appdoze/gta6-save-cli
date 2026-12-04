@@ -78,8 +78,9 @@ func TestAPIValidationAndEndpoints(t *testing.T) {
 	var chBody map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&chBody)
 	resp.Body.Close()
-	if chBody["count"].(float64) != 1 {
-		t.Fatalf("expected 1 cheat, got %+v", chBody)
+	// 1 CSV cheat (Parachute) + 62nd cheat (Super Jump, G23) = 2
+	if chBody["count"].(float64) != 2 {
+		t.Fatalf("expected 2 cheats (Parachute + Super Jump), got %+v", chBody)
 	}
 }
 
@@ -138,6 +139,15 @@ func TestAPISecurityAndConcurrentMutations(t *testing.T) {
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil || resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for cross-origin request, got status=%v err=%v", resp.StatusCode, err)
+	}
+	resp.Body.Close()
+
+	// 1b. G20: DNS rebinding defense — non-loopback Host header must be refused on BOTH GET and POST!
+	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/api/v1/save/inspect", nil)
+	req.Host = "evil-rebind.example:7286"
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("G20 regression: expected 403 for non-loopback Host header on GET, got status=%v err=%v", resp.StatusCode, err)
 	}
 	resp.Body.Close()
 

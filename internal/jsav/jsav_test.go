@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -203,5 +204,127 @@ func TestUndoIsolationDeletedFileAndDoubleUndo(t *testing.T) {
 	got, _ = os.ReadFile(p1)
 	if string(got) != "v1" {
 		t.Fatalf("restore after delete expected v1, got %q", string(got))
+	}
+}
+
+func makeSingleBlockJSAV(blk string) []byte {
+	jsonStart := (16 + 20*1 + 15) &^ 15 // 48
+	var body bytes.Buffer
+	body.WriteString("{\"CodeSaveBlocks\":[\r\n")
+	off := uint32(jsonStart + body.Len())
+	body.WriteString(blk)
+	body.WriteString("],\r\n\"ScriptSaveBlocks\":[]}")
+	bodyEnd := jsonStart + body.Len()
+	pad := 2 + ((16 - ((bodyEnd + 2) % 16)) % 16)
+	raw := make([]byte, bodyEnd+pad)
+	copy(raw[0:4], "JSAV")
+	binary.LittleEndian.PutUint32(raw[4:8], 3)
+	binary.LittleEndian.PutUint32(raw[8:12], 1)
+	binary.LittleEndian.PutUint32(raw[16:20], 0x029bbf82)
+	binary.LittleEndian.PutUint32(raw[20:24], 1)
+	binary.LittleEndian.PutUint32(raw[28:32], off)
+	binary.LittleEndian.PutUint32(raw[32:36], uint32(len(blk)))
+	copy(raw[jsonStart:], body.Bytes())
+	return raw
+}
+
+// TestG4_All16ResiduesAndPreserveLongerPadding verifies Bug G4:
+//   - Trailing NUL count is ALWAYS 2 + (-(bodyEnd + 2)) % 16 (2..17 NULs, NEVER 1 NUL!)
+//   - Never shrinks a save that originally had extra trailing padding
+func TestG4_All16ResiduesAndPreserveLongerPadding(t *testing.T) {
+	for extra := 0; extra < 16; extra++ {
+		base := makeSingleBlockJSAV(fmt.Sprintf(`{"$0x7a47cb05":{"$0x029bbf82":{"$0x11111111":"%s"}}}`, strings.Repeat("a", extra)))
+		// Grow the block by 16+extra bytes so new size exceeds len(base)
+		c, err := Parse(base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		newBlk := fmt.Sprintf(`{"$0x7a47cb05":{"$0x029bbf82":{"$0x11111111":"%s"}}}`, strings.Repeat("b", extra+32))
+		out, err := c.ReplaceBlocks(map[uint32][]byte{0x029bbf82: []byte(newBlk)})
+		if err != nil {
+			t.Fatalf("extra=%d ReplaceBlocks: %v", extra, err)
+		}
+		if len(out)%16 != 0 {
+			t.Fatalf("extra=%d output length %d not 16-byte aligned", extra, len(out))
+		}
+		bodyEnd := bytes.LastIndexByte(out, '}') + 1
+		zeros := len(out) - bodyEnd
+		wantZeros := 2 + ((16 - ((bodyEnd + 2) % 16)) % 16)
+		if zeros != wantZeros {
+			t.Fatalf("G4 regression (extra=%d, bodyEnd=%d): got %d trailing NULs, want %d (2..17)", extra, bodyEnd, zeros, wantZeros)
+		}
+	}
+
+	// Never shrink a save that had extra trailing padding (e.g. 4096 extra zero bytes)
+	base := makeSingleBlockJSAV(`{"$0x7a47cb05":{"$0x029bbf82":{"$0x11111111":100}}}`)
+	padded := append(append([]byte(nil), base...), make([]byte, 4096)...)
+	c, err := Parse(padded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := c.ReplaceBlocks(map[uint32][]byte{
+		0x029bbf82: []byte(`{"$0x7a47cb05":{"$0x029bbf82":{"$0x11111111":1}}}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) < len(padded) {
+		t.Fatalf("G4 regression: save shrank from %d to %d bytes", len(padded), len(out))
+	}
+}
+
+// TestG21_RawEditByIndexAndTypeSafety verifies Bug G21:
+//   - Two blocks with the same hash: editing code:1 leaves code:0 untouched
+//   - Replacing a number with a string is refused
+func TestG21_RawEditByIndexAndTypeSafety(t *testing.T) {
+	blk0 := `{"$0x7a47cb05":{"$0x029bbf82":{"$0x11111111":10}}}`
+	blk1 := `{"$0x7a47cb05":{"$0x029bbf82":{"$0x11111111":20}}}`
+	// Build JSAV with two code blocks sharing hash 0x029bbf82
+	jsonStart := (16 + 2*20 + 15) &^ 15
+	var body bytes.Buffer
+	body.WriteString("{\"CodeSaveBlocks\":[\r\n")
+	off0 := uint32(jsonStart + body.Len())
+	body.WriteString(blk0)
+	body.WriteString(",\r\n")
+	off1 := uint32(jsonStart + body.Len())
+	body.WriteString(blk1)
+	body.WriteString("\r\n],\r\n\"ScriptSaveBlocks\":[]}")
+	bodyEnd := jsonStart + body.Len()
+	pad := 2 + ((16 - ((bodyEnd + 2) % 16)) % 16)
+	raw := make([]byte, bodyEnd+pad)
+	copy(raw[0:4], "JSAV")
+	binary.LittleEndian.PutUint32(raw[4:8], 3)
+	binary.LittleEndian.PutUint32(raw[8:12], 2)
+	for i, sp := range [][2]uint32{{off0, uint32(len(blk0))}, {off1, uint32(len(blk1))}} {
+		base := 16 + i*20
+		binary.LittleEndian.PutUint32(raw[base:base+4], 0x029bbf82)
+		binary.LittleEndian.PutUint32(raw[base+4:base+8], 1)
+		binary.LittleEndian.PutUint32(raw[base+12:base+16], sp[0])
+		binary.LittleEndian.PutUint32(raw[base+16:base+20], sp[1])
+	}
+	copy(raw[jsonStart:], body.Bytes())
+
+	p := filepath.Join(t.TempDir(), "dup.jsav")
+	if err := os.WriteFile(p, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tgt := Target{File: p}
+
+	// Replacing number 20 with string "oops" must be REFUSED!
+	if _, err := EditBlock(tgt, "code:1", "$0x11111111", `"oops"`, false, true); err == nil {
+		t.Fatal("G21 regression: expected EditBlock to refuse replacing number with string")
+	}
+
+	// Editing code:1 to 99 must leave code:0 at 10!
+	if _, err := EditBlock(tgt, "code:1", "$0x11111111", "99", false, true); err != nil {
+		t.Fatalf("EditBlock code:1 failed: %v", err)
+	}
+	v0, err := GetBlock(tgt, "code:0", "$0x11111111")
+	if err != nil || v0 != "10" {
+		t.Fatalf("G21 regression: code:0 was clobbered! got=%q err=%v", v0, err)
+	}
+	v1, err := GetBlock(tgt, "code:1", "$0x11111111")
+	if err != nil || v1 != "99" {
+		t.Fatalf("G21 regression: code:1 expected 99, got=%q err=%v", v1, err)
 	}
 }

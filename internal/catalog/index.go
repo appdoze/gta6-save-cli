@@ -200,9 +200,18 @@ func Load(cacheDir string) (*Catalog, error) {
 	// 6. Load Neon Tide Rust stock vehicle builds (builds.rs)
 	cat.loadNeonTideBuildsRs(filepath.Join(cacheDir, "neontide", "builds.rs"))
 
+	// 7. Load Starocean101 JSON catalogs (names, hashdb labels, vehicle metadata)
+	cat.loadStaroceanNamesJSON(filepath.Join(cacheDir, "starocean101", "names.json"), "items")
+	cat.loadStaroceanNamesJSON(filepath.Join(cacheDir, "starocean101", "hashdb_labels.json"), "game")
+	cat.loadStaroceanCarsJSON(filepath.Join(cacheDir, "starocean101", "cars.json"), explorerBySlug)
+
 	// Sort vehicle/weapon/place slices deterministically
-	sort.Slice(cat.Vehicles, func(i, j int) bool { return strings.ToLower(cat.Vehicles[i].Name) < strings.ToLower(cat.Vehicles[j].Name) })
-	sort.Slice(cat.Weapons, func(i, j int) bool { return strings.ToLower(cat.Weapons[i].Name) < strings.ToLower(cat.Weapons[j].Name) })
+	sort.Slice(cat.Vehicles, func(i, j int) bool {
+		return strings.ToLower(cat.Vehicles[i].Name) < strings.ToLower(cat.Vehicles[j].Name)
+	})
+	sort.Slice(cat.Weapons, func(i, j int) bool {
+		return strings.ToLower(cat.Weapons[i].Name) < strings.ToLower(cat.Weapons[j].Name)
+	})
 	sort.Slice(cat.Places, func(i, j int) bool { return strings.ToLower(cat.Places[i].Name) < strings.ToLower(cat.Places[j].Name) })
 
 	return cat, nil
@@ -655,6 +664,116 @@ func (c *Catalog) loadCheatsCSV(path string) {
 				Source:   "cheats61",
 			})
 		}
+	}
+	// G23: Include the 62nd PS5-verified cheat (Super Jump, Save Garage engine/cheatdata.py:37)
+	// alongside the 61 cheats from Eizovoid/GTA-VI-61-CheatCodes-Unlocker.
+	hasSuperJump := false
+	for _, ch := range c.Cheats {
+		if strings.EqualFold(ch.UnlockHash, "0x5469bc9c") {
+			hasSuperJump = true
+			break
+		}
+	}
+	if len(c.Cheats) > 0 && !hasSuperJump {
+		c.Cheats = append(c.Cheats, CheatSpec{
+			Name:        "Super Jump",
+			UnlockHash:  "0x5469bc9c",
+			TrackerHash: "0x0c7d4ae2",
+			Buttons:     "DOWN UP UP DOWN UP DOWN UP DOWN UP UP",
+			Source:      "savegarage",
+		})
+		c.addHash(HashEntry{
+			Hash:     "0x5469bc9c",
+			HashU32:  0x5469bc9c,
+			Name:     "Super Jump",
+			Label:    "DOWN UP UP DOWN UP DOWN UP DOWN UP UP",
+			Category: "cheats",
+			Source:   "savegarage",
+		})
+	}
+}
+
+func (c *Catalog) loadStaroceanNamesJSON(path, category string) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var m map[string]string
+	if err := json.Unmarshal(data, &m); err != nil {
+		return
+	}
+	for k, v := range m {
+		name := strings.TrimSpace(v)
+		if name == "" {
+			continue
+		}
+		h, err := joaat.ParseHash(k)
+		if err != nil {
+			continue
+		}
+		c.addHash(HashEntry{
+			Hash:     joaat.FormatHex(h),
+			HashU32:  h,
+			Name:     name,
+			Category: category,
+			Source:   "starocean101",
+		})
+	}
+}
+
+func (c *Catalog) loadStaroceanCarsJSON(path string, explorerBySlug map[string]string) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	// Format: {"0x<hash>": [model, display_name, maker, class, tag]} (Starocean101 data/cars.json)
+	var m map[string][]string
+	if err := json.Unmarshal(data, &m); err != nil {
+		return
+	}
+	for k, arr := range m {
+		if len(arr) < 2 {
+			continue
+		}
+		h, err := joaat.ParseHash(k)
+		if err != nil {
+			continue
+		}
+		model := strings.TrimSpace(arr[0])
+		name := strings.TrimSpace(arr[1])
+		maker := ""
+		cls := ""
+		if len(arr) > 2 {
+			maker = strings.TrimSpace(arr[2])
+		}
+		if len(arr) > 3 {
+			cls = strings.TrimSpace(arr[3])
+		}
+		if name == "" {
+			name = model
+		}
+		if model == "" {
+			model = name
+		}
+		spec := VehicleSpec{
+			Hash:        joaat.FormatHex(h),
+			HashU32:     h,
+			Model:       model,
+			Name:        name,
+			Class:       cls,
+			Maker:       maker,
+			ExplorerURL: explorerBySlug[strings.ToLower(model)],
+			Source:      "starocean101",
+		}
+		c.addVehicle(spec)
+		c.addHash(HashEntry{
+			Hash:     spec.Hash,
+			HashU32:  h,
+			Name:     model,
+			Label:    name,
+			Category: "vehicles",
+			Source:   "starocean101",
+		})
 	}
 }
 

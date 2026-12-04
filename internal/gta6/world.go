@@ -2,11 +2,19 @@ package gta6
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
 
 	"gta6-save-cli/internal/jsav"
+)
+
+// Safe Leonida world coordinate bounds (Starocean101/Grand-theft-auto-6-game-save-editor- src/engine.js:2305).
+const (
+	maxTeleportXY = 20000.0
+	minTeleportZ  = -2000.0
+	maxTeleportZ  = 20000.0
 )
 
 // WorldEdit specifies optional world clock, date, teleport coordinates, and Fog of War edits.
@@ -256,7 +264,14 @@ func parseCoordsOrPreset(s string) ([3]float64, bool, error) {
 		if err != nil {
 			return [3]float64{}, false, fmt.Errorf("invalid coordinate %q: %w", parts[i], err)
 		}
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return [3]float64{}, false, fmt.Errorf("teleport coordinate %q must be a finite number", parts[i])
+		}
 		out[i] = v
+	}
+	if math.Abs(out[0]) > maxTeleportXY || math.Abs(out[1]) > maxTeleportXY || out[2] < minTeleportZ || out[2] > maxTeleportZ {
+		return [3]float64{}, false, fmt.Errorf("teleport coordinates (%.3f, %.3f, %.3f) outside safe Leonida world bounds (X/Y in [%.0f, %.0f], Z in [%.0f, %.0f])",
+			out[0], out[1], out[2], -maxTeleportXY, maxTeleportXY, minTeleportZ, maxTeleportZ)
 	}
 	return out, false, nil
 }

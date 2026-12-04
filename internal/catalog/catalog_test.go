@@ -17,6 +17,12 @@ func TestSyncAndUnifiedIndex(t *testing.T) {
 	mux.HandleFunc("/cheats.csv", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("name,unlock_hash,tracker_hash,buttons\n\"$250,000\",7f287fc1,93c167e8,UP RIGHT DOWN LEFT\n"))
 	})
+	mux.HandleFunc("/star_names.json", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"0x000b31de":"clothingstorerobberylocations"}`))
+	})
+	mux.HandleFunc("/star_cars.json", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"0x9d45fc69":["montagnepolice","Vapid Montagne Police","Vapid","Emergency","g"]}`))
+	})
 	mux.HandleFunc("/vehicles_v3.json", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"vehicles":[{"model":"tempesta","name":"Tempesta","class":"Super","maker":"Pegassi"}]}`))
 	})
@@ -57,11 +63,18 @@ func TestSyncAndUnifiedIndex(t *testing.T) {
 				{LocalPath: "sixmics/sitemap.xml", URL: srv.URL + "/sitemap.xml", Kind: "xml"},
 			},
 		},
+		{
+			ID: "starocean101",
+			Files: []SourceFile{
+				{LocalPath: "starocean101/names.json", URL: srv.URL + "/star_names.json", Kind: "json"},
+				{LocalPath: "starocean101/cars.json", URL: srv.URL + "/star_cars.json", Kind: "json"},
+			},
+		},
 	}
 
 	tmp := t.TempDir()
 	man, err := Sync(tmp, sources, []string{"all"}, srv.Client())
-	if err != nil || man.TotalOK != 6 || man.TotalErr != 0 {
+	if err != nil || man.TotalOK != 8 || man.TotalErr != 0 {
 		t.Fatalf("Sync failed: man=%+v err=%v", man, err)
 	}
 
@@ -70,8 +83,15 @@ func TestSyncAndUnifiedIndex(t *testing.T) {
 		t.Fatalf("Load failed: %v", err)
 	}
 	st := cat.Stats()
-	if st.Sections != 2 || st.Vehicles != 2 || st.Weapons != 1 || st.Cheats != 1 || st.ExplorerPages != 1 {
+	// G23: cheats includes the 62nd cheat (Super Jump 0x5469bc9c) -> 1 CSV cheat + 1 Super Jump = 2; starocean101 adds 1 vehicle -> 3
+	if st.Sections != 2 || st.Vehicles != 3 || st.Weapons != 1 || st.Cheats != 2 || st.ExplorerPages != 1 {
 		t.Fatalf("unexpected stats: %+v", st)
+	}
+	if hits := cat.LookupHash(0x000b31de); len(hits) == 0 || hits[0].Name != "clothingstorerobberylocations" {
+		t.Fatalf("G23 regression: starocean101/names.json was not loaded: %+v", hits)
+	}
+	if hits := cat.LookupHash(0x5469bc9c); len(hits) == 0 || hits[0].Name != "Super Jump" {
+		t.Fatalf("G23 regression: 62nd cheat Super Jump missing from catalog: %+v", hits)
 	}
 	if cat.SectionName(0x3000010d) != "Challenges" {
 		t.Fatalf("expected section Challenges, got %q", cat.SectionName(0x3000010d))

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -29,6 +30,7 @@ type Config struct {
 	HTTPClient   *http.Client
 	AuthToken    string // when non-empty, required via Authorization: Bearer or X-GTA6Lab-Token on POST endpoints
 	AllowAnyPath bool   // if false and DefaultSave is set, ?file= cannot override to a different file path
+	AllowLAN     bool   // if false (default), refuse any HTTP Host header that is not localhost / 127.0.0.1 / ::1
 }
 
 // Server serves the unified 7-source GTA VI catalog + save inspection/edit JSON API.
@@ -121,8 +123,32 @@ func isLoopbackOrigin(origin string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+func isLoopbackHostHeader(hostHeader string) bool {
+	h := strings.TrimSpace(hostHeader)
+	if h == "" {
+		return false
+	}
+	hostname := h
+	if parsedHost, _, err := net.SplitHostPort(h); err == nil {
+		hostname = parsedHost
+	} else if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		hostname = strings.TrimSuffix(strings.TrimPrefix(h, "["), "]")
+	}
+	low := strings.ToLower(strings.TrimSpace(hostname))
+	if low == "localhost" || low == "127.0.0.1" || low == "::1" {
+		return true
+	}
+	ip := net.ParseIP(low)
+	return ip != nil && ip.IsLoopback()
+}
+
 func (s *Server) withSecurity(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// G20: Prevent DNS rebinding reads/writes by rejecting non-loopback Host headers on ALL methods (GET/POST/OPTIONS).
+		if !s.cfg.AllowLAN && !isLoopbackHostHeader(r.Host) {
+			writeErr(w, http.StatusForbidden, "requests with non-loopback Host header are forbidden (DNS rebinding protection)")
+			return
+		}
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
 		if origin != "" {
 			if !isLoopbackOrigin(origin) {
@@ -691,12 +717,31 @@ func (s *Server) handleSaveRecipe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) finishSaveMutation(w http.ResponseWriter, t jsav.Target, oldRaw, newRaw []byte, actions []string, apply bool) {
+	changed := !bytes.Equal(oldRaw, newRaw)
+	if actions == nil {
+		actions = []string{}
+	}
+	if !changed {
+		if len(actions) == 0 {
+			actions = []string{"no changes made to save"}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"file":     t.Display(),
+			"actions":  actions,
+			"old_size": len(oldRaw),
+			"new_size": len(newRaw),
+			"applied":  false,
+			"changed":  false,
+		})
+		return
+	}
 	resp := map[string]any{
 		"file":     t.Display(),
 		"actions":  actions,
 		"old_size": len(oldRaw),
 		"new_size": len(newRaw),
 		"applied":  apply,
+		"changed":  true,
 	}
 	if apply {
 		bak, err := jsav.WriteTarget(t, newRaw)
@@ -886,6 +931,12 @@ func (s *Server) handleSaveAddCar(w http.ResponseWriter, r *http.Request) {
 	}
 	specH, _ := joaat.ParseHash(chosen.SpecHash)
 	itemH, _ := joaat.ParseHash(chosen.ItemHash)
+	var parts []uint32
+	for _, ps := range chosen.Parts {
+		if ph, pErr := joaat.ParseHash(ps); pErr == nil {
+			parts = append(parts, ph)
+		}
+	}
 	name := chosen.Label
 	if name == "" {
 		name = chosen.ModelName
@@ -895,6 +946,7 @@ func (s *Server) handleSaveAddCar(w http.ResponseWriter, r *http.Request) {
 		ItemHash:  itemH,
 		Name:      name,
 		SpecHash:  specH,
+		Parts:     parts,
 		Aircraft:  chosen.Aircraft,
 		PS5Sure:   chosen.PS5Sure,
 	}, body.AllowAircraft, body.AllowExperimental)

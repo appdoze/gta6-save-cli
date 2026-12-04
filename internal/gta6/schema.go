@@ -27,12 +27,10 @@ const (
 	BlockVehPayloads  uint32 = 0x7e56d644
 	BlockVehTracking  uint32 = 0x39f9d084 // ScriptVehicleTracking
 	BlockPhone        uint32 = 0x96f1a1c3 // Phone apps bitfield ($0x13964c2c)
-	BlockHouseRepairs uint32 = 0xbb410330 // Jason's house repairs
-	BlockContentPools uint32 = 0xba7a26ca // ContentPools (e.g. Hit 'n' Run VC races)
 	BlockLedger       uint32 = 0x6296c122
 
 	ItemMoneyCat        uint32 = 0x7c407083
-	ItemPropertyStorage uint32 = 0xbad2e902 // joaat("property_storage")
+	ItemSPPlayer        uint32 = 0x48c58e62 // joaat("sp_player") — shared root UID between Lucia & Jason in normal saves (Save Garage engine/consumables.py:157)
 	ItemHouseStash      uint32 = 0xf03af3b9 // House stash cash box ($0..$20,000)
 	ItemRainyDayFund    uint32 = 0x809f0363 // Jason's rainy day fund ($0..$1,000,000)
 	ItemAdvancedTracker uint32 = 0xbcd8a25f // joaat("advanced_tracker") — causes mod shop refusal
@@ -52,30 +50,22 @@ const (
 	CharHashLucia uint32 = 0xd058819f
 	CharHashJason uint32 = 0x072b3ff4
 
-	PhoneOwnerJason uint32 = 0x87435872
-	PhoneOwnerLucia uint32 = 0x1786051b
+	StoryCheatMarker uint32 = 0xca39875f
+	CheatSuperJumpID uint32 = 0x5469bc9c // joaat("unlock_cheat_player_jump_super") (62nd cheat, Save Garage engine/cheatdata.py:37)
 
-	StoryCheatMarker  uint32 = 0xca39875f
-	CheatSuperJumpID  uint32 = 0x5469bc9c // joaat("unlock_cheat_player_jump_super") (62nd cheat, PS5-confirmed!)
-	StuntJump130Hash  uint32 = 0x60b335d5 // 130th stunt jump (PS5-confirmed)
-	LiquorStore14Hash uint32 = 0xcbcf59dd // Dutch Courage (14th liquor store, PS5-confirmed)
-	HiddenOutfitSlot  uint32 = 0xa1205245 // Never displayed at wardrobe on PS5
+	BankFullyHitFlags   int64 = 0x80680 // hit (0x80000) | fully hit (0x80) | registers (0x200) | safe (0x400)
+	PhoneAppsUnlockMask int64 = 8111    // Every app bit seen in played saves (unlocks Scooter Bros in Ch. 1)
 
-	BankFullyHitFlags      int64 = 0x80680 // hit (0x80000) | fully hit (0x80) | registers (0x200) | safe (0x400)
-	BankFullyHitVaultFlags int64 = 0x80e80 // BankFullyHitFlags | vault (0x800)
-	PhoneAppsUnlockMask    int64 = 8111    // Every app bit seen in played saves (unlocks Scooter Bros in Ch. 1)
-
-	MaxPocketCash     int64   = 20000
-	MaxHouseStash     int64   = 20000
-	MaxRainyDayFund   int64   = 1000000
-	MaxFamilySavings  int64   = 2000000
-	MaxBankBalance    int64   = 999999999
-	MaxCheckingStack  int64   = 1500000
-	MaxSafeHealth     float64 = 250.0
-	MaxGaragePhone    int     = 40
-	MaxInventoryItems int     = 5328 // PS5-confirmed safe per-character inventory Items entries
-	KnownFogTotal     int     = 889
-	GarageVehBitSet   int64   = 32 // 0x20: game-authentic garage VehicleBitSets (Save Garage v1.44.2+)
+	MaxPocketCash    int64   = 20000
+	MaxHouseStash    int64   = 20000
+	MaxRainyDayFund  int64   = 1000000
+	MaxFamilySavings int64   = 2000000
+	MaxBankBalance   int64   = 999999999
+	MaxCheckingStack int64   = 1500000
+	MaxSafeHealth    float64 = 250.0
+	MaxGaragePhone   int     = 40
+	KnownFogTotal    int     = 889
+	GarageVehBitSet  int64   = 32 // 0x20: game-authentic garage VehicleBitSets (Save Garage engine/garage.py:287,323)
 )
 
 var bankSlotCaps = map[uint32]int64{
@@ -256,16 +246,19 @@ var RiskyAircraftModels = map[uint32]bool{
 	0x5d8569f9: true, // Crake
 	0x609e6002: true, // Mallard
 	0x69e4eb10: true, // 020
+	0x755679df: true, // DZY (item ID)
 	0x76a6c58c: true, // 015A
 	0x8316534f: true, // 216cstreamer
 	0x8c75e61f: true, // 300-H
 	0x8e6971d3: true, // jet2 (015A model)
+	0x8f9c18da: true, // DZY 200 (item ID)
 	0x9403e517: true, // Nimbus
 	0x97e55d11: true, // mammatus
 	0x97f01789: true, // P-996 LAZER
 	0x99b9b00b: true, // Shamal
 	0x9d0450ca: true, // maverick (model)
 	0xa09e15fd: true, // valkyrie (model)
+	0xa46a4adb: true, // DZY 80 (item ID)
 	0xaae49679: true, // crake (model)
 	0xb2cf7250: true, // nimbus (model)
 	0xb39b0ae6: true, // lazer (model)
@@ -274,7 +267,10 @@ var RiskyAircraftModels = map[uint32]bool{
 	0xc4132b34: true, // Valkyrie
 	0xca495705: true, // dodo (model)
 	0xcb7d618d: true, // Mammatus
+	0xcda4e5d3: true, // 300-H (item ID)
+	0xd3e3d569: true, // Police Maverick (item ID)
 	0xd4ae63d9: true, // seasparrow (model)
+	0xd5f62121: true, // 015A (item ID)
 	0xebc24df2: true, // swift (model)
 	0xf3f52084: true, // Cargobob
 	0xfcdd5efb: true, // Volatus

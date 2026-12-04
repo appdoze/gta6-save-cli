@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,7 +23,7 @@ import (
 	"gta6-save-cli/internal/jsav"
 )
 
-const version = "1.4.0"
+const version = "1.5.1"
 
 func usage(w io.Writer) {
 	fmt.Fprintf(w, `gta6lab v%s — Zero-dependency GTA VI CLI Save Editor (PS5 / Xbox / Victory / Whiplash JSAV & ASAV)
@@ -44,17 +45,17 @@ Commands:
     gta6lab undo        --file <save|zip> [--list | --orig] [--apply]
 
   Phase 2 — Core Safe Editors (Money, Player, World, Cheats):
-    gta6lab money       --file <save|zip> [--zip-entry <entry>] [--lucia-cash N] [--jason-cash N] [--bank N] [--savings N] [--max] [--force-frozen] [--apply]
-    gta6lab player      --file <save|zip> [--zip-entry <entry>] [--active lucia|jason] [--health N] [--max-health N] [--armour N] [--relationship N] [--rel-level 1..3] [--rel-locked true|false] [--apply]
+    gta6lab money       --file <save|zip> [--zip-entry <entry>] [--lucia-cash N] [--jason-cash N] [--bank N] [--savings N] [--house-stash N] [--rainy-day N] [--clear-cheat-flag] [--max] [--force-frozen] [--apply]
+    gta6lab player      --file <save|zip> [--zip-entry <entry>] [--active lucia|jason] [--health N] [--max-health N] [--armour N] [--relationship N] [--rel-level 0..4] [--rel-locked true|false] [--unlock-phone-apps] [--apply]
     gta6lab world       --file <save|zip> [--zip-entry <entry>] [--time HH:MM:SS] [--date YYYY-MM-DD] [--teleport x,y,z|place] [--reveal-map] [--fog-from <donor>] [--apply]
-    gta6lab cheats      --file <save|zip> [--zip-entry <entry>] [--set cheats|achievements|all|0x...] [--apply]
+    gta6lab cheats      --file <save|zip> [--zip-entry <entry>] [--set cheats|achievements|all|0x...] [--allow-before-ending] [--apply]
 
   Phase 3 — Armory, Consumables, Tools & Wardrobe:
-    gta6lab armory      --file <save|zip> [--zip-entry <entry>] [--ammo-cap 999] [--max-consumables] [--grant-tools] [--apply]
-    gta6lab wardrobe    --file <save|zip> [--zip-entry <entry>]
+    gta6lab armory      --file <save|zip> [--zip-entry <entry>] [--safe-ammo | --ammo-cap N] [--allow-overcap] [--max-consumables] [--grant-tools] [--apply]
+    gta6lab wardrobe    --file <save|zip> [--zip-entry <entry>] [--reset-vest] [--strip-outfit-hiders] [--unlock-state15] [--apply]
 
   Phase 4 — Garage, Vehicles & Donor Transplant:
-    gta6lab garage      --file <save|zip> [--zip-entry <entry>] [--list | --add-car <name|hash> | --import-car <car.json> | --set-plate-idx N --plate TEXT | --remove N,M | --remove-aircraft | --export-idx N --out car.json] [--apply]
+    gta6lab garage      --file <save|zip> [--zip-entry <entry>] [--list | --add-car <name|hash> [--allow-aircraft] [--allow-experimental] | --import-car <car.json> | --set-plate-idx N --plate "AAA  BBB" | --remove N,M | --remove-aircraft | --strip-trackers | --export-idx N --out car.json] [--apply]
     gta6lab transplant  --from <donor> [--from-zip-entry <e>] --to <target> [--to-zip-entry <e>] --subsystems fog,challenges,tools,looks,clock,relationship [--apply]
 
   Phase 5 — Presets (100%% & Modded), Completion, Recipes & Layer-2 ASAV:
@@ -65,11 +66,11 @@ Commands:
     gta6lab asav-decrypt --file <asav|zip> [--zip-entry <entry>] --key-file <keys.json> --out <SARC.jsav> [--force]
     gta6lab asav-encrypt --file <jsav|zip> [--zip-entry <entry>] --template <orig_asav> [--template-zip-entry <e>] --key-file <keys.json> --out <SARC.asav> [--force]
 
-  Unified 7-Source Data Catalog & Local REST API (six.mics.dev, hashdb, cheats61, xenoking, save-garage, ViceHex, neon-tide):
-    gta6lab catalog-sync   [--cache <dir>] [--sources all|hashdb,cheats61,xenoking,savegarage,vicehex,neontide,sixmics]
+  Unified Data Catalog & Local REST API (hashdb, cheats61, xenoking, save-garage, ViceHex, neon-tide, starocean101, six.mics.dev):
+    gta6lab catalog-sync   [--cache <dir>] [--sources all|hashdb,cheats61,xenoking,savegarage,vicehex,neontide,starocean101,sixmics]
     gta6lab catalog-status [--cache <dir>]
     gta6lab catalog-search [--cache <dir>] [--category all|vehicles|weapons|cheats|items|sections|stats|outfits|places|explorer] [--q <text>] [--hash <0x...>] [--limit 50]
-    gta6lab api-serve      [--listen 127.0.0.1:7286] [--allow-lan] [--cache <dir>] [--save <path>] [--zip-entry <entry>]
+    gta6lab api-serve      [--listen 127.0.0.1:7286] [--allow-lan] [--token <secret> | --no-auth] [--allow-any-path] [--cache <dir>] [--save <path>] [--zip-entry <entry>]
 `, version)
 }
 
@@ -78,25 +79,36 @@ func main() {
 }
 
 type applyReport struct {
-	File        string   `json:"file"`
-	Actions     []string `json:"actions"`
-	OldSize     int      `json:"old_size"`
-	NewSize     int      `json:"new_size"`
-	Applied     bool     `json:"applied"`
-	BackupPath  string   `json:"backup_path,omitempty"`
-	SHA256      string   `json:"sha256,omitempty"`
+	File       string   `json:"file"`
+	Actions    []string `json:"actions"`
+	OldSize    int      `json:"old_size"`
+	NewSize    int      `json:"new_size"`
+	Changed    bool     `json:"changed"`
+	Applied    bool     `json:"applied"`
+	BackupPath string   `json:"backup_path,omitempty"`
+	SHA256     string   `json:"sha256,omitempty"`
 }
 
 func finishMutation(t jsav.Target, oldRaw, newRaw []byte, actions []string, apply bool, stdout, stderr io.Writer) int {
+	changed := !bytes.Equal(oldRaw, newRaw)
 	rep := applyReport{
 		File:    t.Display(),
 		Actions: actions,
 		OldSize: len(oldRaw),
 		NewSize: len(newRaw),
-		Applied: apply,
+		Changed: changed,
+		Applied: apply && changed,
 	}
 	if rep.Actions == nil {
 		rep.Actions = []string{}
+	}
+	// G13: If nothing actually changed in the save, never write, never create a backup, and report applied=false!
+	if !changed {
+		if len(rep.Actions) == 0 {
+			rep.Actions = []string{"no changes made to save"}
+		}
+		printJSON(stdout, rep)
+		return 0
 	}
 	if apply {
 		bak, err := jsav.WriteTarget(t, newRaw)
@@ -110,6 +122,12 @@ func finishMutation(t jsav.Target, oldRaw, newRaw []byte, actions []string, appl
 	}
 	printJSON(stdout, rep)
 	return 0
+}
+
+func visitedFlags(fs *flag.FlagSet) map[string]bool {
+	seen := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { seen[f.Name] = true })
+	return seen
 }
 
 func printJSON(w io.Writer, v any) {
@@ -511,23 +529,24 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "error: --file is required")
 			return 1
 		}
+		passed := visitedFlags(fs)
 		req := gta6.MoneyEdit{MaxAll: *maxAll, ForceFrozen: *forceFrozen, ClearCheatFlag: *clearCheat}
-		if *lucia >= 0 {
+		if passed["lucia-cash"] {
 			req.LuciaCash = lucia
 		}
-		if *jason >= 0 {
+		if passed["jason-cash"] {
 			req.JasonCash = jason
 		}
-		if *bank >= 0 {
+		if passed["bank"] {
 			req.Bank = bank
 		}
-		if *savings >= 0 {
+		if passed["savings"] {
 			req.FamilySavings = savings
 		}
-		if *houseStash >= 0 {
+		if passed["house-stash"] {
 			req.HouseStash = houseStash
 		}
-		if *rainyDay >= 0 {
+		if passed["rainy-day"] {
 			req.RainyDayFund = rainyDay
 		}
 		t := jsav.Target{File: *file, ZipEntry: *ze}
@@ -563,20 +582,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "error: --file is required")
 			return 1
 		}
+		passed := visitedFlags(fs)
 		req := gta6.PlayerEdit{ActiveCharacter: *active, UnlockPhoneApps: *unlockPhone}
-		if *hp >= 0 {
+		if passed["health"] {
 			req.Health = hp
 		}
-		if *maxHP >= 0 {
+		if passed["max-health"] {
 			req.MaxHealth = maxHP
 		}
-		if *arm >= 0 {
+		if passed["armour"] {
 			req.VestArmour = arm
 		}
-		if *rel >= 0 {
+		if passed["relationship"] {
 			req.Relationship = rel
 		}
-		if *relLvl >= 0 {
+		if passed["rel-level"] {
 			req.RelLevel = relLvl
 		}
 		if *relLock != "" {
@@ -1033,11 +1053,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "error: --file is required")
 			return 1
 		}
+		passed := visitedFlags(fs)
 		req := gta6.CompletionEdit{}
-		if *overall >= 0 {
+		if passed["overall"] {
 			req.OverallPercent = overall
 		}
-		if *story >= 0 {
+		if passed["story"] {
 			req.StoryPercent = story
 		}
 		t := jsav.Target{File: *file, ZipEntry: *ze}
@@ -1308,6 +1329,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			DefaultSave:  jsav.Target{File: *saveFile, ZipEntry: *saveZE},
 			AuthToken:    authTok,
 			AllowAnyPath: *allowAnyPath,
+			AllowLAN:     *allowLAN,
 		})
 		if err != nil {
 			fmt.Fprintln(stderr, "error:", err)
@@ -1372,44 +1394,41 @@ func resolveCatalogVehicleBuild(cacheDir, query string) (gta6.StockVehicleInput,
 	if h, err := joaat.ParseHash(query); err == nil {
 		wantHash, hasHash = h, true
 	}
+	buildInput := func(b catalog.VehicleBuildSpec) gta6.StockVehicleInput {
+		name := b.Label
+		if name == "" {
+			name = b.ModelName
+		}
+		specH, _ := joaat.ParseHash(b.SpecHash)
+		itemH, _ := joaat.ParseHash(b.ItemHash)
+		var parts []uint32
+		for _, ps := range b.Parts {
+			if ph, pErr := joaat.ParseHash(ps); pErr == nil {
+				parts = append(parts, ph)
+			}
+		}
+		return gta6.StockVehicleInput{
+			ModelHash: b.ModelU32,
+			ItemHash:  itemH,
+			Name:      name,
+			SpecHash:  specH,
+			Parts:     parts,
+			Aircraft:  b.Aircraft,
+			PS5Sure:   b.PS5Sure,
+		}
+	}
 	// Exact match pass first
 	for _, b := range cat.VehicleBuilds {
 		if (hasHash && b.ModelU32 == wantHash) ||
 			strings.EqualFold(b.ModelName, qLow) ||
 			strings.EqualFold(b.Label, qLow) {
-			name := b.Label
-			if name == "" {
-				name = b.ModelName
-			}
-			specH, _ := joaat.ParseHash(b.SpecHash)
-			itemH, _ := joaat.ParseHash(b.ItemHash)
-			return gta6.StockVehicleInput{
-				ModelHash: b.ModelU32,
-				ItemHash:  itemH,
-				Name:      name,
-				SpecHash:  specH,
-				Aircraft:  b.Aircraft,
-				PS5Sure:   b.PS5Sure,
-			}, nil
+			return buildInput(b), nil
 		}
 	}
 	// Substring fallback
 	for _, b := range cat.VehicleBuilds {
 		if strings.Contains(strings.ToLower(b.Label), qLow) || strings.Contains(strings.ToLower(b.ModelName), qLow) {
-			name := b.Label
-			if name == "" {
-				name = b.ModelName
-			}
-			specH, _ := joaat.ParseHash(b.SpecHash)
-			itemH, _ := joaat.ParseHash(b.ItemHash)
-			return gta6.StockVehicleInput{
-				ModelHash: b.ModelU32,
-				ItemHash:  itemH,
-				Name:      name,
-				SpecHash:  specH,
-				Aircraft:  b.Aircraft,
-				PS5Sure:   b.PS5Sure,
-			}, nil
+			return buildInput(b), nil
 		}
 	}
 	return gta6.StockVehicleInput{}, fmt.Errorf("no stock vehicle build matching %q in catalog (%d builds available)", query, len(cat.VehicleBuilds))

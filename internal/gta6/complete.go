@@ -2,6 +2,7 @@ package gta6
 
 import (
 	"fmt"
+	"math"
 
 	"gta6-save-cli/internal/jsav"
 )
@@ -33,6 +34,26 @@ func EditCompletion(raw []byte, req CompletionEdit) ([]byte, []string, error) {
 	vals := extractFloat64Data(fg["$0x450ce2f0"])
 	n := min3(len(vals), len(bIdx), len(qIdx))
 
+	if req.OverallPercent != nil {
+		v := *req.OverallPercent
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 100 {
+			return nil, nil, fmt.Errorf("overall completion %v out of bounds 0..100", v)
+		}
+	}
+	if req.StoryPercent != nil {
+		v := *req.StoryPercent
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 100 {
+			return nil, nil, fmt.Errorf("story completion %v out of bounds 0..100", v)
+		}
+	}
+
+	// G15: Support both {"$content":"float_array","$data":[...]} AND plain JSON arrays for $0x450ce2f0.
+	_, isPlainArr := fg["$0x450ce2f0"].([]any)
+	valPathPrefix := "$0x0d49085d.$0x450ce2f0.$data"
+	if isPlainArr {
+		valPathPrefix = "$0x0d49085d.$0x450ce2f0"
+	}
+
 	blkBytes, _ := c.BlockBytes(BlockStats)
 	ent, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockStats))
 	cur := blkBytes
@@ -48,10 +69,7 @@ func EditCompletion(raw []byte, req CompletionEdit) ([]byte, []string, error) {
 		}
 		if qualTbl[qi] == QualOverall && req.OverallPercent != nil {
 			v := *req.OverallPercent
-			if v < 0 || v > 100 {
-				return nil, nil, fmt.Errorf("overall completion %.2f out of bounds 0..100", v)
-			}
-			p := jsav.ExpandBlockPath(ent, cur, fmt.Sprintf("$0x0d49085d.$0x450ce2f0.$data.%d", i))
+			p := jsav.ExpandBlockPath(ent, cur, fmt.Sprintf("%s.%d", valPathPrefix, i))
 			cur, _, _, err = jsav.EditJSONPath(cur, p, formatFloat6(v), false)
 			if err != nil {
 				return nil, nil, err
@@ -60,10 +78,7 @@ func EditCompletion(raw []byte, req CompletionEdit) ([]byte, []string, error) {
 		}
 		if qualTbl[qi] == QualStory && req.StoryPercent != nil {
 			v := *req.StoryPercent
-			if v < 0 || v > 100 {
-				return nil, nil, fmt.Errorf("story completion %.2f out of bounds 0..100", v)
-			}
-			p := jsav.ExpandBlockPath(ent, cur, fmt.Sprintf("$0x0d49085d.$0x450ce2f0.$data.%d", i))
+			p := jsav.ExpandBlockPath(ent, cur, fmt.Sprintf("%s.%d", valPathPrefix, i))
 			cur, _, _, err = jsav.EditJSONPath(cur, p, formatFloat6(v), false)
 			if err != nil {
 				return nil, nil, err

@@ -2,6 +2,7 @@ package gta6
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"gta6-save-cli/internal/jsav"
@@ -66,8 +67,8 @@ func EditPlayer(raw []byte, req PlayerEdit) ([]byte, []string, error) {
 			actions = append(actions, fmt.Sprintf("active character -> %s (0x%08x)", label, h))
 		}
 		if req.MaxHealth != nil {
-			if *req.MaxHealth < 50 || *req.MaxHealth > MaxSafeHealth {
-				return nil, nil, fmt.Errorf("max health %.2f out of safe range 50..%.0f", *req.MaxHealth, MaxSafeHealth)
+			if math.IsNaN(*req.MaxHealth) || math.IsInf(*req.MaxHealth, 0) || *req.MaxHealth < 50 || *req.MaxHealth > MaxSafeHealth {
+				return nil, nil, fmt.Errorf("max health %v out of safe range 50..%.0f", *req.MaxHealth, MaxSafeHealth)
 			}
 			p := jsav.ExpandBlockPath(ent, cur, "$0x4802abf7")
 			cur, _, _, err = jsav.EditJSONPath(cur, p, formatFloat6(*req.MaxHealth), false)
@@ -77,8 +78,8 @@ func EditPlayer(raw []byte, req PlayerEdit) ([]byte, []string, error) {
 			actions = append(actions, fmt.Sprintf("max health -> %.2f", *req.MaxHealth))
 		}
 		if req.Health != nil {
-			if *req.Health < 1 || *req.Health > MaxSafeHealth {
-				return nil, nil, fmt.Errorf("health %.2f out of safe range 1..%.0f", *req.Health, MaxSafeHealth)
+			if math.IsNaN(*req.Health) || math.IsInf(*req.Health, 0) || *req.Health < 1 || *req.Health > MaxSafeHealth {
+				return nil, nil, fmt.Errorf("health %v out of safe range 1..%.0f", *req.Health, MaxSafeHealth)
 			}
 			p := jsav.ExpandBlockPath(ent, cur, "$0x0834e1d0")
 			cur, _, _, err = jsav.EditJSONPath(cur, p, formatFloat6(*req.Health), false)
@@ -200,8 +201,8 @@ func EditPlayer(raw []byte, req PlayerEdit) ([]byte, []string, error) {
 
 	// 3. Vest armour in Looks block (0x9653b39d): update every slot whose max_armour > 0
 	if req.VestArmour != nil {
-		if *req.VestArmour < 0 || *req.VestArmour > 150 {
-			return nil, nil, fmt.Errorf("vest armour %.2f out of safe range 0..150", *req.VestArmour)
+		if math.IsNaN(*req.VestArmour) || math.IsInf(*req.VestArmour, 0) || *req.VestArmour < 0 || *req.VestArmour > 150 {
+			return nil, nil, fmt.Errorf("vest armour %v out of safe range 0..150", *req.VestArmour)
 		}
 		blkBytes, ok := c.BlockBytes(BlockLooks)
 		if !ok {

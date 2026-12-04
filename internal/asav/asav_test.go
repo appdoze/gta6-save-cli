@@ -2,76 +2,162 @@ package asav
 
 import (
 	"bytes"
+	"crypto/aes"
 	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"gta6-save-cli/internal/jsav"
 )
 
-func TestLZ4AndASAVRoundTrip(t *testing.T) {
-	payload := bytes.Repeat([]byte(`{"CodeSaveBlocks":[{"$0x7a47cb05":{"cash":999999}}],"ScriptSaveBlocks":[]}`), 20)
-	comp := CompressLZ4Block(payload)
-	if len(comp) >= len(payload) {
-		t.Fatalf("expected compression: comp=%d orig=%d", len(comp), len(payload))
+func buildMinimalValidJSAV(t *testing.T) []byte {
+	t.Helper()
+	blk := []byte(`{"$0x7a47cb05":{"$0x029bbf82":{"$0x2e4a1cda":12345}}}`)
+	// Build a valid JSAV v3 container with 1 code block and 0 script blocks
+	bodyPrefix := []byte(`{"CodeSaveBlocks":[`)
+	bodySuffix := []byte(`],"ScriptSaveBlocks":[]}`)
+	headerSize := (16 + 20*1 + 15) &^ 15 // 16-byte aligned start of JSON body (48)
+	off := headerSize + len(bodyPrefix)
+	bodyEnd := off + len(blk) + len(bodySuffix)
+	// Save Garage jsav_padding(bodyEnd): 2 + (-(bodyEnd + 2)) % 16
+	pad := 2 + ((16 - ((bodyEnd + 2) % 16)) % 16)
+	raw := make([]byte, bodyEnd+pad)
+	copy(raw[0:4], "JSAV")
+	binary.LittleEndian.PutUint32(raw[4:8], 3)
+	binary.LittleEndian.PutUint32(raw[8:12], 1)
+	binary.LittleEndian.PutUint32(raw[12:16], 0)
+	binary.LittleEndian.PutUint32(raw[16:20], 0x029bbf82)
+	binary.LittleEndian.PutUint32(raw[20:24], 1)
+	binary.LittleEndian.PutUint32(raw[28:32], uint32(off))
+	binary.LittleEndian.PutUint32(raw[32:36], uint32(len(blk)))
+	copy(raw[headerSize:], bodyPrefix)
+	copy(raw[off:], blk)
+	copy(raw[off+len(blk):], bodySuffix)
+	if _, err := jsav.Parse(raw); err != nil {
+		t.Fatalf("synthetic JSAV failed parse: %v", err)
 	}
-	decomp, err := DecompressLZ4Block(comp, len(payload))
-	if err != nil || !bytes.Equal(decomp, payload) {
-		t.Fatalf("LZ4 round-trip mismatch: err=%v len=%d/%d", err, len(decomp), len(payload))
-	}
+	return raw
+}
 
-	// Build a synthetic ASAV template header + round-trip Encrypt/Decrypt with test keys
+func makeStoryTemplate() []byte {
 	tpl := make([]byte, HeaderSize)
 	copy(tpl[0:4], "ASAV")
-	binary.LittleEndian.PutUint32(tpl[4:8], 1)
-	binary.LittleEndian.PutUint32(tpl[12:16], FlagEncrypted|FlagCompressed)
-	binary.LittleEndian.PutUint32(tpl[20:24], HeaderSize)
-	// UTF-16LE title "Watch It" at offset 40
+	binary.LittleEndian.PutUint32(tpl[offVersion:offVersion+4], 1) // PS5
+	binary.LittleEndian.PutUint32(tpl[offKind:offKind+4], StoryKind)
+	binary.LittleEndian.PutUint32(tpl[offMode:offMode+4], StoryMode)
+	binary.LittleEndian.PutUint32(tpl[offFlags:offFlags+4], StoryFlags) // 0x180
+	binary.LittleEndian.PutUint32(tpl[offHdrSize:offHdrSize+4], HeaderSize)
 	for i, r := range "Watch It" {
-		binary.LittleEndian.PutUint16(tpl[40+i*2:], uint16(r))
+		binary.LittleEndian.PutUint16(tpl[offTitle+i*2:], uint16(r))
 	}
-	copy(tpl[296:], "SARC0006")
+	copy(tpl[offSlot:], "SARC0006")
+	binary.LittleEndian.PutUint32(tpl[offChecksum:offChecksum+4], HeaderChecksum(tpl))
+	return tpl
+}
 
+// TestASAVStoryFormatSaveGarageCompatibility verifies G5:
+//   - Flags at 0x10 (0x180 = FlagEncrypted|FlagIntegrity), mode=3 at 0x0C
+//   - Raw LZ4 compress + PKCS#7 padding + AES-256-CTR
+//   - Header[0x18] = 0x170 + len(raw_lz4) BEFORE padding
+//   - Header[0x160] recomputed via signed-byte JOAAT (seed 0x4BF672ED) BEFORE trailer
+//   - Integrity trailer supports both Save Garage InnerState/OuterState AND standard HMACKey
+//   - Non-JSAV input is refused by Encrypt
+func TestASAVStoryFormatSaveGarageCompatibility(t *testing.T) {
+	jsavData := buildMinimalValidJSAV(t)
+	comp := CompressLZ4Block(jsavData)
+	decomp, err := DecompressLZ4Block(comp, len(jsavData))
+	if err != nil || !bytes.Equal(decomp, jsavData) {
+		t.Fatalf("LZ4 round-trip mismatch: err=%v len=%d/%d", err, len(decomp), len(jsavData))
+	}
+
+	tpl := makeStoryTemplate()
+
+	// 1. Test Save Garage JSON key format with InnerState/OuterState (matching engine/xboxsave.py)
 	tmp := t.TempDir()
-	kf := filepath.Join(tmp, "keys.json")
+	kf := filepath.Join(tmp, "xbox_keys.json")
 	if err := os.WriteFile(kf, []byte(`{
+		"key": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+		"counter": "0102030405060708090a0b0c0d0e0f10",
+		"inner": ["6a09e667","bb67ae85","3c6ef372","a54ff53a","510e527f","9b05688c","1f83d9ab","5be0cd19"],
+		"outer": ["11111111","22222222","33333333","44444444","55555555","66666666","77777777","88888888"]
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := LoadKeyFile(kf)
+	if err != nil {
+		t.Fatalf("LoadKeyFile Save Garage JSON failed: %v", err)
+	}
+
+	enc, err := Encrypt(jsavData, tpl, keys)
+	if err != nil {
+		t.Fatalf("Encrypt failed: %v", err)
+	}
+
+	// Verify ciphertext length is a multiple of 16 (PKCS#7 padded!)
+	ctLen := len(enc) - HeaderSize - TrailerSize
+	if ctLen <= 0 || ctLen%aes.BlockSize != 0 {
+		t.Fatalf("expected PKCS#7 padded ciphertext multiple of 16, got %d", ctLen)
+	}
+	// Verify header[0x18] is BEFORE padding and header[0x160] checksum matches
+	clearField := binary.LittleEndian.Uint32(enc[offClear : offClear+4])
+	if int(clearField) != HeaderSize+len(comp) {
+		t.Fatalf("header 0x18 clear field = %d, want %d (HeaderSize + len(raw_lz4))", clearField, HeaderSize+len(comp))
+	}
+	hdrCsum := binary.LittleEndian.Uint32(enc[offChecksum : offChecksum+4])
+	if hdrCsum != HeaderChecksum(enc) {
+		t.Fatalf("header 0x160 checksum mismatch: got 0x%08x want 0x%08x", hdrCsum, HeaderChecksum(enc))
+	}
+
+	dec, info, err := Decrypt(enc, keys)
+	if err != nil {
+		t.Fatalf("Decrypt failed: %v", err)
+	}
+	if !info.ChecksumOK || !info.Encrypted || !info.Integrity || info.Flags != StoryFlags {
+		t.Fatalf("unexpected ASAV info: %+v", info)
+	}
+	if info.Title != "Watch It" || info.Slot != "SARC0006" || !bytes.Equal(dec, jsavData) {
+		t.Fatalf("ASAV round-trip mismatch: info=%+v", info)
+	}
+
+	// 2. Corrupt header checksum at 0x160 -> Decrypt must refuse
+	badHdr := append([]byte(nil), enc...)
+	badHdr[offChecksum] ^= 0xff
+	if _, _, err := Decrypt(badHdr, keys); err == nil {
+		t.Fatalf("expected Decrypt to reject corrupted header checksum")
+	}
+
+	// 3. Corrupt integrity trailer -> Decrypt must refuse
+	badTag := append([]byte(nil), enc...)
+	badTag[len(badTag)-1] ^= 0x01
+	if _, _, err := Decrypt(badTag, keys); err == nil {
+		t.Fatalf("expected Decrypt to reject corrupted trailer")
+	}
+
+	// 4. Non-JSAV input -> Encrypt must refuse
+	if _, err := Encrypt([]byte("not a valid jsav file at all"), tpl, keys); err == nil {
+		t.Fatalf("expected Encrypt to refuse non-JSAV input")
+	}
+
+	// 5. Also verify legacy HMACKey JSON format round-trip
+	kfHmac := filepath.Join(tmp, "hmac_keys.json")
+	if err := os.WriteFile(kfHmac, []byte(`{
 		"aes_key":"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
 		"aes_iv":"0102030405060708090a0b0c0d0e0f10",
 		"hmac_key":"ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
 	}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	keys, err := LoadKeyFile(kf)
+	hKeys, err := LoadKeyFile(kfHmac)
 	if err != nil {
-		t.Fatalf("LoadKeyFile failed: %v", err)
+		t.Fatalf("LoadKeyFile HMAC JSON failed: %v", err)
 	}
-	enc, err := Encrypt(payload, tpl, keys)
+	encH, err := Encrypt(jsavData, tpl, hKeys)
 	if err != nil {
-		t.Fatalf("Encrypt failed: %v", err)
+		t.Fatalf("Encrypt HMAC failed: %v", err)
 	}
-	dec, info, err := Decrypt(enc, keys)
-	if err != nil {
-		t.Fatalf("Decrypt failed: %v", err)
-	}
-	if info.Title != "Watch It" || info.Slot != "SARC0006" || !bytes.Equal(dec, payload) {
-		t.Fatalf("ASAV round-trip mismatch: info=%+v", info)
-	}
-
-	// Verify AES-CTR handles non-block-aligned uncompressed payloads cleanly (no PKCS7 padding)
-	tplRaw := make([]byte, HeaderSize)
-	copy(tplRaw[0:4], "ASAV")
-	binary.LittleEndian.PutUint32(tplRaw[4:8], 1)
-	binary.LittleEndian.PutUint32(tplRaw[12:16], FlagEncrypted) // encrypted only, uncompressed
-	binary.LittleEndian.PutUint32(tplRaw[20:24], HeaderSize)
-	oddPlain := []byte("JSAV-odd-length-19!")
-	encOdd, err := Encrypt(oddPlain, tplRaw, keys)
-	if err != nil {
-		t.Fatalf("CTR Encrypt odd length failed: %v", err)
-	}
-	if len(encOdd) != HeaderSize+len(oddPlain)+TrailerSize {
-		t.Fatalf("expected unpadded AES-CTR output length %d, got %d", HeaderSize+len(oddPlain)+TrailerSize, len(encOdd))
-	}
-	decOdd, _, err := Decrypt(encOdd, keys)
-	if err != nil || !bytes.Equal(decOdd, oddPlain) {
-		t.Fatalf("CTR Decrypt odd length failed: err=%v got=%q", err, string(decOdd))
+	decH, _, err := Decrypt(encH, hKeys)
+	if err != nil || !bytes.Equal(decH, jsavData) {
+		t.Fatalf("Decrypt HMAC failed: err=%v", err)
 	}
 }

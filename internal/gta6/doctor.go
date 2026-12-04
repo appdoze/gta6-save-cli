@@ -248,10 +248,17 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 					seenLucia := make(map[uint64]bool)
 					for _, tkey := range inventoryTableKeys {
 						if sub, ok := c0[tkey].(map[string]any); ok {
-							for _, u := range extractInt64Data(sub["$0xb4bfeab1"]) {
-								if u != 0 {
-									seenLucia[uint64(u)] = true
+							uids := extractInt64Data(sub["$0xb4bfeab1"])
+							items := extractUint32Data(sub["$0xbe8e255c"])
+							for i, u := range uids {
+								if u == 0 {
+									continue
 								}
+								// G1: Lucia and Jason normally share the sp_player row (0x48c58e62); never treat it as duplicate
+								if i < len(items) && items[i] == ItemSPPlayer {
+									continue
+								}
+								seenLucia[uint64(u)] = true
 							}
 						}
 					}
@@ -283,12 +290,17 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 							continue
 						}
 						uids := extractInt64Data(sub["$0xb4bfeab1"])
+						items := extractUint32Data(sub["$0xbe8e255c"])
 						if len(uids) == 0 {
 							continue
 						}
 						changed := false
 						for i, u := range uids {
 							if u == 0 {
+								continue
+							}
+							// G1: Never reassign Jason's sp_player row (item 0x48c58e62)
+							if i < len(items) && items[i] == ItemSPPlayer {
 								continue
 							}
 							key := uint64(u)

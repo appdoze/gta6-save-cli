@@ -78,6 +78,8 @@ func ApplyPreset(raw []byte, presetName string, opts PresetOptions) ([]byte, []s
 			}
 			cur = next
 			allActions = append(allActions, acts...)
+		} else {
+			allActions = append(allActions, "WARNING: skipped Fog of War map reveal (catalog fog regions not loaded; run `gta6lab catalog-sync --sources savegarage` first)")
 		}
 
 		// 5. Grant all 11 unlockable tools

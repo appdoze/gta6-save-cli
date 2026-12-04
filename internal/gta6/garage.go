@@ -91,20 +91,40 @@ func extractVehicleBlobPlate(blob []byte) (string, bool) {
 	return plate, plate != ""
 }
 
+// formatPS5Plate validates and formats a GTA VI PS5 license plate using the game's
+// 3-character + 2-space + 3-character layout (positions 3..4 sit behind the plate center logo; G19).
+// Accepts either "AAA  BBB" (8 chars with spaces at indices 3..4) or 6 chars "AAABBB" (auto-spaced).
+func formatPS5Plate(plateText string) (string, error) {
+	s := strings.ToUpper(strings.TrimSpace(plateText))
+	isAlnum := func(ch byte) bool {
+		return (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+	}
+	if len(s) == 6 {
+		for i := 0; i < 6; i++ {
+			if !isAlnum(s[i]) {
+				return "", fmt.Errorf("license plate must use A-Z and 0-9 in format 'AAA  BBB' (3 chars, 2 spaces, 3 chars; got %q)", plateText)
+			}
+		}
+		return s[:3] + "  " + s[3:], nil
+	}
+	if len(s) == 8 && s[3] == ' ' && s[4] == ' ' {
+		for _, idx := range []int{0, 1, 2, 5, 6, 7} {
+			if !isAlnum(s[idx]) {
+				return "", fmt.Errorf("license plate must use A-Z and 0-9 in format 'AAA  BBB' (3 chars, 2 spaces, 3 chars; got %q)", plateText)
+			}
+		}
+		return s, nil
+	}
+	return "", fmt.Errorf("license plate must be 3 characters, 2 spaces, then 3 characters (e.g. 'GTA  LAB' or 6-char 'GTALAB'; middle 2 positions are hidden behind the plate logo; got %q)", plateText)
+}
+
 // SetVehiclePlate updates the 8-byte ASCII license plate at TLV Tag 7 for garage vehicle vehIdx
 // inside block 0x7e56d644 AND recomputes its CRC-32 checksum ($0x5405a4f4).
 func SetVehiclePlate(raw []byte, vehIdx int, plateText string) ([]byte, string, error) {
-	plateText = strings.ToUpper(strings.TrimSpace(plateText))
-	if len(plateText) == 0 || len(plateText) > 8 {
-		return nil, "", fmt.Errorf("license plate must be 1..8 ASCII characters (got %q)", plateText)
+	padded, err := formatPS5Plate(plateText)
+	if err != nil {
+		return nil, "", err
 	}
-	for i := 0; i < len(plateText); i++ {
-		ch := plateText[i]
-		if !((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == ' ') {
-			return nil, "", fmt.Errorf("license plate must use A-Z, 0-9, and spaces (got %q)", plateText)
-		}
-	}
-	padded := fmt.Sprintf("%-8s", plateText)
 
 	c, err := jsav.Parse(raw)
 	if err != nil {
@@ -238,10 +258,14 @@ func RemoveVehicles(raw []byte, indices []int) ([]byte, []string, error) {
 	models := extractUint32Data(vsub["$0xbe8e255c"])
 	vUIDs := extractInt64Data(vsub["$0xb4bfeab1"])
 	carIDs := extractUint32Data(vsub["$0xd65b1f97"])
+	// G10: ScriptVehicleTracking (0x39f9d084) matches the vehicle serial number ($0x851442d9, V_SERIAL;
+	// source: Save Garage engine/garage.py:287,308,2152-2215), NOT the inventory row UID!
+	serials := extractUint32Data(vsub["$0x851442d9"])
 
 	delByTable := make(map[int]map[int]bool) // 1-based tableNum -> set of row indices to delete
 	delByTable[2] = make(map[int]bool, len(indices))
 	deletedUIDs := make(map[uint64]bool)
+	removedSerials := make(map[uint32]bool)
 	removedPayloads := make(map[uint32]bool)
 	keptPayloads := make(map[uint32]bool)
 	var removedNames []string
@@ -258,6 +282,9 @@ func RemoveVehicles(raw []byte, indices []int) ([]byte, []string, error) {
 			}
 			if idx < len(carIDs) && carIDs[idx] != 0 {
 				removedPayloads[carIDs[idx]] = true
+			}
+			if idx < len(serials) && serials[idx] != 0 {
+				removedSerials[serials[idx]] = true
 			}
 		}
 	}
@@ -429,6 +456,95 @@ func RemoveVehicles(raw []byte, indices []int) ([]byte, []string, error) {
 		}
 	}
 
+	// G3: Compact ParentGuids ($0xd558e4da) by dropping every parent entry whose GUID was deleted
+	// or is no longer referenced by ANY remaining row across all 5 tables, and renumber ParentGuidIndices
+	// ($0xc5730137) in all 5 tables (source: Save Garage engine/money.py:775-835).
+	if regNode, hasReg := inv0["$0xd558e4da"]; hasReg && len(reg) > 0 {
+		// Collect all parent indices still referenced by surviving rows across all 5 tables
+		keptRefs := make(map[int64]bool)
+		for ti, tkey := range inventoryTableKeys {
+			tNum := ti + 1
+			sub, ok := inv0[tkey].(map[string]any)
+			if !ok {
+				continue
+			}
+			pidxs := extractInt64Data(sub["$0xc5730137"])
+			delSet := delByTable[tNum]
+			for row, p := range pidxs {
+				if delSet != nil && delSet[row] {
+					continue
+				}
+				keptRefs[p] = true
+			}
+		}
+		// Drop any parent entry whose GUID was deleted OR that is unreferenced after deletion
+		newReg := make([]int64, 0, len(reg))
+		parentRemap := make(map[int64]int64, len(reg))
+		regChanged := false
+		for i, g := range reg {
+			if deletedUIDs[uint64(g)] || !keptRefs[int64(i)] {
+				regChanged = true
+				continue
+			}
+			parentRemap[int64(i)] = int64(len(newReg))
+			newReg = append(newReg, g)
+		}
+		if regChanged {
+			regPath := "$0x789bdd41.0.$0xd558e4da.$data"
+			if _, isArr := regNode.([]any); isArr {
+				regPath = "$0x789bdd41.0.$0xd558e4da"
+			}
+			p := jsav.ExpandBlockPath(ent, cur, regPath)
+			cur, _, _, err = jsav.EditJSONPath(cur, p, formatInt64ArrayJSON(newReg), false)
+			if err != nil {
+				return nil, nil, fmt.Errorf("compact parent register $0xd558e4da: %w", err)
+			}
+			// Renumber $0xc5730137 in all 5 tables for surviving rows
+			for ti, tkey := range inventoryTableKeys {
+				tNum := ti + 1
+				sub, ok := inv0[tkey].(map[string]any)
+				if !ok {
+					continue
+				}
+				pNode, hasP := sub["$0xc5730137"]
+				if !hasP {
+					continue
+				}
+				oldP := extractInt64Data(pNode)
+				if len(oldP) == 0 {
+					continue
+				}
+				delSet := delByTable[tNum]
+				nextP := make([]int64, 0, len(oldP))
+				pChanged := false
+				for row, pv := range oldP {
+					if delSet != nil && delSet[row] {
+						continue
+					}
+					if mapped, okM := parentRemap[pv]; okM {
+						if mapped != pv {
+							pChanged = true
+						}
+						nextP = append(nextP, mapped)
+					} else {
+						nextP = append(nextP, pv)
+					}
+				}
+				if pChanged {
+					colPath := fmt.Sprintf("$0x789bdd41.0.%s.$0xc5730137.$data", tkey)
+					if _, isArr := pNode.([]any); isArr {
+						colPath = fmt.Sprintf("$0x789bdd41.0.%s.$0xc5730137", tkey)
+					}
+					pp := jsav.ExpandBlockPath(ent, cur, colPath)
+					cur, _, _, err = jsav.EditJSONPath(cur, pp, formatInt64ArrayJSON(nextP), false)
+					if err != nil {
+						return nil, nil, fmt.Errorf("renumber parent indices in %s: %w", tkey, err)
+					}
+				}
+			}
+		}
+	}
+
 	replacements := map[uint32][]byte{BlockInventory: cur}
 
 	// Remove unreferenced vehicle customisation payloads from block 0x7e56d644
@@ -470,9 +586,13 @@ func RemoveVehicles(raw []byte, indices []int) ([]byte, []string, error) {
 		}
 	}
 
-	// Also clean references to deleted vehicle UIDs from ScriptVehicleTracking (0x39f9d084) if present
-	if len(deletedUIDs) > 0 {
-		if cleanedTrack, trackChanged, tErr := cleanScriptVehicleTracking(c, deletedUIDs); tErr == nil && trackChanged {
+	// G10: Clean references to deleted vehicles' serials ($0x851442d9) from ScriptVehicleTracking (0x39f9d084 -> $0x45a134ec)
+	if len(removedSerials) > 0 {
+		cleanedTrack, trackChanged, tErr := cleanScriptVehicleTracking(c, removedSerials)
+		if tErr != nil {
+			return nil, nil, tErr
+		}
+		if trackChanged {
 			replacements[BlockVehTracking] = cleanedTrack
 		}
 	}
@@ -606,12 +726,20 @@ func StripVehicleTrackers(raw []byte) ([]byte, []string, error) {
 	return rebuilt, []string{fmt.Sprintf("stripped %d advanced_tracker part(s) across %d vehicle payload(s) (CRC32 refreshed)", removedWords, cleanedCount)}, nil
 }
 
-// cleanScriptVehicleTracking strips references to deleted vehicle GUIDs from ScriptVehicleTracking (0x39f9d084)
-// matching Save Garage v1.44.2+ (personal $0x0e889caa, world-pos $0xe2508dec, impound $0x464def97,
-// last-driven $0x7babc747 -> -1, single-entry $0xdc7073fc -> 0).
-func cleanScriptVehicleTracking(c *jsav.Container, deletedUIDs map[uint64]bool) ([]byte, bool, error) {
+// cleanScriptVehicleTracking strips references to deleted vehicle serials ($0x851442d9) from
+// ScriptVehicleTracking (0x39f9d084 -> $0x45a134ec), matching each object's $0xfc9de891 serial field
+// exactly as Save Garage engine/garage.py:2152-2215 (`_clean_tracking`):
+//   - $0x7babc747 (last-driven): set $0xfc9de891 = -1
+//   - $0xdc7073fc (one-entry) or emptying $0x464def97 (impound): zero all fields in the single object
+//   - $0x0e889caa (personal), $0xe2508dec (world-pos), partial $0x464def97 (impound): drop matching objects
+//     (refusing if removing the only entry in $0x0e889caa or $0xe2508dec).
+func cleanScriptVehicleTracking(c *jsav.Container, dropSerials map[uint32]bool) ([]byte, bool, error) {
 	body, ok, err := c.DecodeBlock(BlockVehTracking)
 	if err != nil || !ok || body == nil {
+		return nil, false, nil
+	}
+	wrap, ok := body["$0x45a134ec"].(map[string]any)
+	if !ok || wrap == nil {
 		return nil, false, nil
 	}
 	blkBytes, _ := c.BlockBytes(BlockVehTracking)
@@ -619,41 +747,114 @@ func cleanScriptVehicleTracking(c *jsav.Container, deletedUIDs map[uint64]bool) 
 	cur := blkBytes
 	changed := false
 
-	// Replace UID entries with 0 (or -1 for last-driven $0x7babc747) wherever found in tracking lists
-	type trackSpec struct {
-		key      string
-		sentinel int64
-	}
-	specs := []trackSpec{
-		{"$0x0e889caa", 0},  // personal-vehicle list
-		{"$0xe2508dec", 0},  // world-position list
-		{"$0x464def97", 0},  // impound list
-		{"$0x7babc747", -1}, // last-driven list
-		{"$0xdc7073fc", 0},  // single-entry list
-	}
-	for _, sp := range specs {
-		node, exists := body[sp.key]
-		if !exists {
-			continue
+	const (
+		kTrackSerial   = "$0xfc9de891"
+		kTrackPersonal = "$0x0e889caa"
+		kTrackImpound  = "$0x464def97"
+		kTrackOne      = "$0xdc7073fc"
+		kTrackLast     = "$0x7babc747"
+		kTrackWorld    = "$0xe2508dec"
+	)
+
+	matchesSerial := func(elem any) bool {
+		em, ok := elem.(map[string]any)
+		if !ok {
+			return false
 		}
-		vals := extractInt64Data(node)
-		if len(vals) == 0 {
-			continue
+		if sv, okS := asUint32(em[kTrackSerial]); okS && dropSerials[sv] {
+			return true
 		}
-		mod := false
-		for i, v := range vals {
-			if v != 0 && deletedUIDs[uint64(v)] {
-				vals[i] = sp.sentinel
-				mod = true
+		return false
+	}
+
+	zeroTrackObj := func(obj map[string]any) map[string]any {
+		out := make(map[string]any, len(obj))
+		for k, v := range obj {
+			switch vt := v.(type) {
+			case bool:
+				out[k] = false
+			case map[string]any:
+				if ds, okD := vt["$data"].(string); okD && strings.HasPrefix(strings.ToLower(ds), "0x") {
+					out[k] = map[string]any{"$data": "0x" + strings.Repeat("0", len(ds)-2)}
+				} else {
+					out[k] = vt
+				}
+			default:
+				if _, okN := asInt64(v); okN {
+					out[k] = 0
+				} else {
+					out[k] = v
+				}
 			}
 		}
-		if mod {
-			subPath := sp.key + ".$data"
-			if _, isArr := node.([]any); isArr {
-				subPath = sp.key
+		return out
+	}
+
+	for _, lk := range []string{kTrackPersonal, kTrackImpound, kTrackOne, kTrackLast, kTrackWorld} {
+		arr, ok := wrap[lk].([]any)
+		if !ok || len(arr) == 0 {
+			continue
+		}
+		var hitIdxs []int
+		for i, el := range arr {
+			if matchesSerial(el) {
+				hitIdxs = append(hitIdxs, i)
 			}
-			p := jsav.ExpandBlockPath(ent, cur, subPath)
-			next, _, _, eErr := jsav.EditJSONPath(cur, p, formatInt64ArrayJSON(vals), false)
+		}
+		if len(hitIdxs) == 0 {
+			continue
+		}
+		switch {
+		case lk == kTrackLast:
+			for _, i := range hitIdxs {
+				p := jsav.ExpandBlockPath(ent, cur, fmt.Sprintf("$0x45a134ec.%s.%d.%s", lk, i, kTrackSerial))
+				next, _, _, eErr := jsav.EditJSONPath(cur, p, "-1", false)
+				if eErr != nil {
+					return nil, false, eErr
+				}
+				cur = next
+				changed = true
+			}
+		case lk == kTrackOne || (lk == kTrackImpound && len(hitIdxs) == len(arr)):
+			if len(arr) != 1 {
+				return nil, false, fmt.Errorf("cannot empty multi-entry tracking list %s", lk)
+			}
+			em, ok := arr[0].(map[string]any)
+			if !ok {
+				return nil, false, fmt.Errorf("malformed tracking object in %s", lk)
+			}
+			zeroed := zeroTrackObj(em)
+			enc, mErr := json.Marshal(zeroed)
+			if mErr != nil {
+				return nil, false, mErr
+			}
+			p := jsav.ExpandBlockPath(ent, cur, fmt.Sprintf("$0x45a134ec.%s.0", lk))
+			next, _, _, eErr := jsav.EditJSONPath(cur, p, string(enc), false)
+			if eErr != nil {
+				return nil, false, eErr
+			}
+			cur = next
+			changed = true
+		default:
+			if len(hitIdxs) == len(arr) {
+				return nil, false, fmt.Errorf("refusing to remove active/only tracked vehicle in %s (switch cars in-game first)", lk)
+			}
+			hitSet := make(map[int]bool, len(hitIdxs))
+			for _, i := range hitIdxs {
+				hitSet[i] = true
+			}
+			kept := make([]any, 0, len(arr)-len(hitIdxs))
+			for i, el := range arr {
+				if !hitSet[i] {
+					kept = append(kept, el)
+				}
+			}
+			enc, mErr := json.Marshal(kept)
+			if mErr != nil {
+				return nil, false, mErr
+			}
+			p := jsav.ExpandBlockPath(ent, cur, fmt.Sprintf("$0x45a134ec.%s", lk))
+			next, _, _, eErr := jsav.EditJSONPath(cur, p, string(enc), false)
 			if eErr != nil {
 				return nil, false, eErr
 			}
