@@ -116,11 +116,13 @@ func TestG13_BadValuesAndNoOpNeverReportAppliedOrBackup(t *testing.T) {
 		}
 	}
 
-	// 2. No-op mutations (--house-stash, --rainy-day, --clear-cheat-flag missing in save) MUST report applied=false & create NO backup!
+	// 2. No-op mutations (--house-stash, --rainy-day, --clear-cheat-flag missing in save, and W3 doctor --repair all --apply)
+	// MUST report applied=false & create NO backup!
 	noopInvocations := [][]string{
 		{"money", "--file", savePath, "--house-stash", "5000", "--apply"},
 		{"money", "--file", savePath, "--rainy-day", "10000", "--apply"},
 		{"money", "--file", savePath, "--clear-cheat-flag", "--apply"},
+		{"doctor", "--file", savePath, "--repair", "all", "--apply"},
 	}
 	for _, args := range noopInvocations {
 		code, out, errStr := runCLI(args...)
@@ -163,6 +165,9 @@ func TestG22_VersionAndHelpUpToDate(t *testing.T) {
 		if !strings.Contains(help, fl) {
 			t.Fatalf("G22 regression: --help missing flag %s", fl)
 		}
+	}
+	if !strings.Contains(help, "--leave-region <name|auto> (experimental)") {
+		t.Fatalf("W3 regression: --help missing experimental label on --leave-region")
 	}
 }
 

@@ -670,3 +670,140 @@ func TestSync149_InvRepairDupes(t *testing.T) {
 		}
 	}
 }
+
+// TestW1_RealRacesDoesNotWriteMudClub verifies W1: --real-races only writes the 10 VC ContentIds
+// (matching Save Garage's 'vc' choice) and leaves offroad/Mud Club pool 0x9ec1083f untouched.
+func TestW1_RealRacesDoesNotWriteMudClub(t *testing.T) {
+	hStory := joaat.Hash("story000")
+	hRacesWon := joaat.Hash("raceswon")
+	hRacesPlayed := joaat.Hash("racesplayed")
+	hUniqWon := joaat.Hash("uniqueraceswon")
+	hUniqPlayed := joaat.Hash("uniqueracesplayed")
+	hVCGroup := joaat.Hash("vcgroup")
+	hRace0 := hitNRunVCRaces[0]
+	statsBody := fmt.Sprintf(`{"$0x7a47cb05":{"$0x0635cbd9":{"$0x50983a95":{"$content":"int_array","$data":[%d,%d,%d,%d]},"$0x592f1d24":{"$content":"int_array","$data":[0,%d,%d]},"$0xe93457ea":{"$content":"int_array","$data":[%d]},"$0x085ee24c":{"$0x92f37a48":{"$content":"int_array","$data":[0,1,2,2,3]},"$0x4d20ff5b":{"$content":"int_array","$data":[1,1,0,2,2]},"$0x46be9d78":{"$content":"int_array","$data":[0,0,0,0,0]},"$0x450ce2f0":{"$content":"int_array","$data":[0,0,0,0,0]}}}}}`,
+		hRacesWon, hRacesPlayed, hUniqWon, hUniqPlayed, hRace0, hVCGroup, hStory)
+	poolsBody := `{"$0x7a47cb05":{"$0xba7a26ca":{"$0x86ed7191":[{"$key":"0x84f50707","$0xee18971a":[]},{"$key":"0x9ec1083f","$0xee18971a":[]}]}}}`
+	spBody := `{"$0x24d043f2":{"$0xc5c89169":{"$0x45a134ec":{"$0x0924889d":[]}}}}`
+	raw := assembleTestJSAV(t, []struct {
+		h      uint32
+		script bool
+		body   string
+	}{
+		{BlockStats, false, statsBody},
+		{BlockContentPools, false, poolsBody},
+		{BlockScriptPersistent, true, spBody},
+	})
+	next, _, err := EditRealCompletion(raw, RealCompletionOptions{Races: true})
+	if err != nil {
+		t.Fatalf("EditRealCompletion(Races) failed: %v", err)
+	}
+	c, _ := jsav.Parse(next)
+	pm, _, _ := c.DecodeBlock(BlockContentPools)
+	states := pm["$0x86ed7191"].([]any)
+	vcArr := states[0].(map[string]any)["$0xee18971a"].([]any)
+	mudArr := states[1].(map[string]any)["$0xee18971a"].([]any)
+	if len(vcArr) != 40 {
+		t.Fatalf("W1: expected 40 VC entries (10x4), got %d", len(vcArr))
+	}
+	if len(mudArr) != 0 {
+		t.Fatalf("W1 regression: --real-races must NOT write Mud Club 0x9ec1083f entries, got %d", len(mudArr))
+	}
+}
+
+// TestW2_RepairUidsSkipsExactCopiesAndAllRestoresOriginal verifies W2:
+//   - `doctor --repair uids` does NOT reassign an exact copied row in Jason's inventory
+//   - `doctor --repair all` runs `dupes` before `uids`, restoring the exact original inventory bytes
+func TestW2_RepairUidsSkipsExactCopiesAndAllRestoresOriginal(t *testing.T) {
+	// Original clean 2-character save (Lucia + Jason)
+	cleanInv := `{"$0x7a47cb05":{"$0xd3f59a5e":{"$0x789bdd41":[` +
+		`{"$0x3e226822":3221225474,"$0xd558e4da":{"$content":"int64_array","$data":[100]},"$0xabb1e011":{"$content":"int_array","$data":[1]},"$0xfc8f2620":{"$0xb4bfeab1":{"$content":"int64_array","$data":[100]},"$0xc5730137":{"$content":"int_array","$data":[0]},"$0xbe8e255c":{"$content":"int_array","$data":[1220906594]},"$0x12ae4287":{"$content":"int_array","$data":[0]},"$0xe3fead7a":{"$content":"int64_array","$data":[1]},"$0x63b44f39":[false]}},` +
+		`{"$0x3e226822":3221225475,"$0xd558e4da":{"$content":"int64_array","$data":[100]},"$0xabb1e011":{"$content":"int_array","$data":[1,17]},"$0xfc8f2620":{"$0xb4bfeab1":{"$content":"int64_array","$data":[100,200]},"$0xc5730137":{"$content":"int_array","$data":[0,0]},"$0xbe8e255c":{"$content":"int_array","$data":[1220906594,999]},"$0x12ae4287":{"$content":"int_array","$data":[0,0]},"$0xe3fead7a":{"$content":"int64_array","$data":[1,5]},"$0x63b44f39":[false,false]}}` +
+		`]}}}`
+	// Damaged save: row 1 in Jason's inventory (UID 200, item 999) is duplicated verbatim at row 2!
+	dupInv := `{"$0x7a47cb05":{"$0xd3f59a5e":{"$0x789bdd41":[` +
+		`{"$0x3e226822":3221225474,"$0xd558e4da":{"$content":"int64_array","$data":[100]},"$0xabb1e011":{"$content":"int_array","$data":[1]},"$0xfc8f2620":{"$0xb4bfeab1":{"$content":"int64_array","$data":[100]},"$0xc5730137":{"$content":"int_array","$data":[0]},"$0xbe8e255c":{"$content":"int_array","$data":[1220906594]},"$0x12ae4287":{"$content":"int_array","$data":[0]},"$0xe3fead7a":{"$content":"int64_array","$data":[1]},"$0x63b44f39":[false]}},` +
+		`{"$0x3e226822":3221225475,"$0xd558e4da":{"$content":"int64_array","$data":[100]},"$0xabb1e011":{"$content":"int_array","$data":[1,17,33]},"$0xfc8f2620":{"$0xb4bfeab1":{"$content":"int64_array","$data":[100,200,200]},"$0xc5730137":{"$content":"int_array","$data":[0,0,0]},"$0xbe8e255c":{"$content":"int_array","$data":[1220906594,999,999]},"$0x12ae4287":{"$content":"int_array","$data":[0,0,0]},"$0xe3fead7a":{"$content":"int64_array","$data":[1,5,5]},"$0x63b44f39":[false,false,false]}}` +
+		`]}}}`
+
+	origRaw := assembleTestJSAV(t, []struct {
+		h      uint32
+		script bool
+		body   string
+	}{{BlockInventory, false, cleanInv}})
+	dupRaw := assembleTestJSAV(t, []struct {
+		h      uint32
+		script bool
+		body   string
+	}{{BlockInventory, false, dupInv}})
+
+	// 1. --repair uids alone MUST NOT reassign the exact duplicate row into a real second item!
+	afterUIDs, actsUIDs, err := Repair(dupRaw, []string{"uids"})
+	if err != nil {
+		t.Fatalf("Repair(uids) error: %v", err)
+	}
+	if !bytes.Equal(afterUIDs, dupRaw) || len(actsUIDs) != 0 {
+		t.Fatalf("W2 regression: Repair(uids) mutated an exact copied row! acts=%v", actsUIDs)
+	}
+
+	// 2. --repair all runs dupes first and restores the exact original inventory block bytes!
+	afterAll, actsAll, err := Repair(dupRaw, []string{"all"})
+	if err != nil {
+		t.Fatalf("Repair(all) error: %v", err)
+	}
+	if len(actsAll) == 0 {
+		t.Fatalf("W2: expected dupes repair action from Repair(all)")
+	}
+	cOrig, _ := jsav.Parse(origRaw)
+	cFixed, _ := jsav.Parse(afterAll)
+	origInvBytes, _ := cOrig.BlockBytes(BlockInventory)
+	fixedInvBytes, _ := cFixed.BlockBytes(BlockInventory)
+	if !bytes.Equal(origInvBytes, fixedInvBytes) {
+		t.Fatalf("W2 regression: Repair(all) did not restore exact original inventory bytes!\nwant: %s\ngot:  %s", string(origInvBytes), string(fixedInvBytes))
+	}
+}
+
+// TestW3_RealAllSkipsMissingVCPool verifies W3: when SkipMissingVCPool is true (--real-all),
+// missing VC pool 0x84f50707 skips races cleanly with a note instead of aborting other modules.
+func TestW3_RealAllSkipsMissingVCPool(t *testing.T) {
+	hStory := joaat.Hash("story000")
+	hFound := joaat.Hash("found")
+	hState := joaat.Hash("completionstate")
+	hTimes := joaat.Hash("numtimescompleted")
+	hUniq := joaat.Hash("uniquestuntscompleted")
+	hNumFound := joaat.Hash("numfound")
+	hStuntsComp := joaat.Hash("stuntscompleted")
+	hTP := joaat.Hash("totalprogressmade")
+	hTotalStunts := joaat.Hash("totalstunts")
+	hStuntJumps := joaat.Hash("stuntjumps")
+	hJump130 := uint32(0x60b335d5)
+
+	statsBody := fmt.Sprintf(`{"$0x7a47cb05":{"$0x0635cbd9":{"$0x50983a95":{"$content":"int_array","$data":[%d,%d,%d,%d,%d,%d,%d]},"$0x592f1d24":{"$content":"int_array","$data":[0,%d,%d,%d]},"$0xe93457ea":{"$content":"int_array","$data":[%d]},"$0x77096582":{"$0x92f37a48":{"$content":"int_array","$data":[0]},"$0x4d20ff5b":{"$content":"int_array","$data":[1]},"$0x46be9d78":{"$content":"int_array","$data":[0]},"$0x450ce2f0":[false]},"$0x085ee24c":{"$0x92f37a48":{"$content":"int_array","$data":[1,2,3,3,4,5,5]},"$0x4d20ff5b":{"$content":"int_array","$data":[1,1,2,3,3,2,3]},"$0x46be9d78":{"$content":"int_array","$data":[0,0,0,0,0,0,0]},"$0x450ce2f0":{"$content":"int_array","$data":[0,0,0,0,0,0,0]}},"$0x0d49085d":{"$0x92f37a48":{"$content":"int_array","$data":[6,6]},"$0x4d20ff5b":{"$content":"int_array","$data":[0,2]},"$0x46be9d78":{"$content":"int_array","$data":[0,0]},"$0x450ce2f0":{"$content":"float_array","$data":[0.000000,0.000000]}}}}}`,
+		hFound, hState, hTimes, hUniq, hNumFound, hStuntsComp, hTP,
+		hJump130, hTotalStunts, hStuntJumps, hStory)
+	emptyPools := `{"$0x7a47cb05":{"$0xba7a26ca":{"$0x86ed7191":[]}}}`
+	raw := assembleTestJSAV(t, []struct {
+		h      uint32
+		script bool
+		body   string
+	}{
+		{BlockStats, false, statsBody},
+		{BlockContentPools, false, emptyPools},
+	})
+	next, acts, err := EditRealCompletion(raw, RealCompletionOptions{Stunts: true, Races: true, SkipMissingVCPool: true})
+	if err != nil {
+		t.Fatalf("W3 regression: expected SkipMissingVCPool to succeed and apply stunts, got error: %v", err)
+	}
+	if bytes.Equal(next, raw) {
+		t.Fatalf("W3 regression: expected stunts to be applied")
+	}
+	foundSkipNote := false
+	for _, a := range acts {
+		if bytes.Contains([]byte(a), []byte("real races: skipped")) {
+			foundSkipNote = true
+		}
+	}
+	if !foundSkipNote {
+		t.Fatalf("W3 regression: expected skipped note for missing VC pool, got acts=%v", acts)
+	}
+}

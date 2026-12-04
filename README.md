@@ -98,7 +98,7 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 # One-command 100% + Modded Mega preset (adds all 62 cheats incl. Super Jump, max cash/bank/savings, max ammo, all 8 PS5 consumables, armour 150, strips risky aircraft)
 .\bin\gta6lab.exe preset --file .\SARC0006 --name modded-mega --apply
 
-# Real 100% completion edits (persists across saves! Save Garage 1.49.0 sync: 130th stunt jump 0x60b335d5 + all 397 stunts, 149 robberies + 13 vaults, Hit 'n' Run VC 10 ContentIds + Mud Club, proven collectibles, 42 Top Fun drone routes + 14 fee unlocks, 100 basketball hoops + shot floor + Eris challenge)
+# Real 100% completion edits (persists across saves! Save Garage 1.49.0 sync: 130th stunt jump 0x60b335d5 + all 397 stunts, 149 robberies + 13 vaults, Hit 'n' Run VC 10 ContentIds, proven collectibles, 42 Top Fun drone routes + 14 fee unlocks, 100 basketball hoops + shot floor + Eris challenge)
 .\bin\gta6lab.exe complete --file .\SARC0000 --real-all --apply
 .\bin\gta6lab.exe complete --file .\SARC0000 --real-stunts --real-robberies --real-races --real-collectibles --real-drones --real-hoops --apply
 # Redirect an oversized Autosave (memory.dat > 2,080,000 bytes) edit cleanly to a manual save slot [untested on PS5]:

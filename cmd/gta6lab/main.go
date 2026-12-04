@@ -48,7 +48,7 @@ Commands:
   Phase 2 — Core Safe Editors (Money, Player, World, Cheats):
     gta6lab money       --file <save|zip> [--zip-entry <entry>] [--lucia-cash N] [--jason-cash N] [--bank N] [--savings N] [--house-stash N] [--rainy-day N] [--clear-cheat-flag] [--make-spendable] [--max] [--force-frozen] [--apply]
     gta6lab player      --file <save|zip> [--zip-entry <entry>] [--active lucia|jason] [--health N] [--max-health N] [--armour N] [--relationship N] [--rel-level 0..4] [--rel-locked true|false] [--criminal-profile F] [--lucia-profile F] [--jason-profile F] [--unlock-phone-apps] [--apply]
-    gta6lab world       --file <save|zip> [--zip-entry <entry>] [--time HH:MM:SS] [--date YYYY-MM-DD] [--teleport x,y,z|place] [--reveal-map [--leave-region <name|auto>]] [--fog-from <donor>] [--apply]
+    gta6lab world       --file <save|zip> [--zip-entry <entry>] [--time HH:MM:SS] [--date YYYY-MM-DD] [--teleport x,y,z|place] [--reveal-map [--leave-region <name|auto> (experimental)]] [--fog-from <donor>] [--apply]
     gta6lab cheats      --file <save|zip> [--zip-entry <entry>] [--set cheats|achievements|all|0x...] [--allow-before-ending] [--apply]
 
   Phase 3 — Armory, Consumables, Tools & Wardrobe:
@@ -269,7 +269,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 		file := fs.String("file", "", "Path to decoded GTA VI JSAV save or ZIP")
 		ze := fs.String("zip-entry", "", "Optional entry inside ZIP")
-		repair := fs.String("repair", "", "Comma-separated repairs: uids, parents, dupes, health, money-caps, make-spendable, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all (all runs: uids, parents, health, money-caps)")
+		repair := fs.String("repair", "", "Comma-separated repairs: dupes, uids, parents, health, money-caps, make-spendable, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all (all runs: dupes, uids, parents, health, money-caps)")
 		apply := fs.Bool("apply", false, "Commit repairs (default: dry-run preview)")
 		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
 			return code
@@ -303,14 +303,26 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "error:", err)
 			return 1
 		}
+		changed := !bytes.Equal(raw, fixed)
 		res := gta6.RepairResult{
 			File:         t.Display(),
 			Requested:    strings.Split(*repair, ","),
 			Actions:      actions,
 			BeforeIssues: len(before.Issues),
 			AfterIssues:  len(after.Issues),
-			Applied:      *apply,
+			Applied:      *apply && changed,
 			AfterReport:  after,
+		}
+		if res.Actions == nil {
+			res.Actions = []string{}
+		}
+		// W3: Never write or create backups when nothing changed in the save!
+		if !changed {
+			if len(res.Actions) == 0 {
+				res.Actions = []string{"no changes made to save"}
+			}
+			printJSON(stdout, res)
+			return 0
 		}
 		if *apply {
 			bak, err := jsav.WriteTarget(t, fixed)
@@ -710,7 +722,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		dateStr := fs.String("date", "", "Set world date YYYY-MM-DD")
 		tp := fs.String("teleport", "", "[EXPERIMENTAL — failed PS5 test in Save Garage 1.49.0; moves active character only] Teleport to 'x,y,z', preset, or Leonida POI name")
 		revealMap := fs.Bool("reveal-map", false, "Reveal all 889 Fog of War regions (52 named + 837 cells, built-in offline) & set Region visited (0x0f4a0603) stats")
-		leaveRegion := fs.String("leave-region", "", "With --reveal-map: leave 1 unvisited named region unrevealed (e.g. 'auto' or 'Maroon Key') so you can trigger the map-explore trophy yourself")
+		leaveRegion := fs.String("leave-region", "", "[EXPERIMENTAL] With --reveal-map: leave 1 unvisited named region unrevealed/unvisited (e.g. 'auto' or 'Maroon Key') so you can trigger the map-explore trophy yourself")
 		fogFrom := fs.String("fog-from", "", "Optional donor save/ZIP whose Fog of War block will be copied")
 		fogFromZE := fs.String("fog-from-zip-entry", "", "Optional ZIP entry for --fog-from")
 		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
@@ -1228,11 +1240,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		story := fs.Float64("story", -1, "Set cached STORY COMPLETION float (0..100)")
 		realStunts := fs.Bool("real-stunts", false, "Complete all 397 stunts (130 stunt jumps incl. 130th 0x60b335d5, 25 base jumps, 242 bridges/knife flights) + county counters")
 		realRobberies := fs.Bool("real-robberies", false, "Complete all 149 writable robberies + 13 likely vaults in Discovery (0x940e954d) + all robbery counters")
-		realRaces := fs.Bool("real-races", false, "[EXPERIMENTAL — requires game-created VC pool 0x84f50707] Complete Hit 'n' Run VC races (10 ContentIds) + Mud Club (1 ContentId if pool present) + ScriptContentPersistent (0xc5c89169)")
+		realRaces := fs.Bool("real-races", false, "[EXPERIMENTAL — requires game-created VC pool 0x84f50707] Complete Hit 'n' Run VC races (10 VC ContentIds) + ScriptContentPersistent (0xc5c89169)")
 		realCollectibles := fs.Bool("real-collectibles", false, "Mark proven collectibles in 0xe4fcc5fa (12 magazines, 480 cards, 34 luxury watches) + counters")
 		realDrones := fs.Bool("real-drones", false, "Complete all 14 Top Fun Drone venues x 3 routes (42 time trials) + 14 venue fee unlocks (Save Garage 1.49.0, PS5-tested)")
 		realHoops := fs.Bool("real-hoops", false, "Score all 100 basketball hoops + 5 county counters + 0xe4fcc5fa (1,5) + shot-stat floor + Eris challenge (Save Garage 1.49.0, PS5-tested)")
-		realAll := fs.Bool("real-all", false, "Apply all six real completion modules (--real-stunts, --real-robberies, --real-races, --real-collectibles, --real-drones, --real-hoops)")
+		realAll := fs.Bool("real-all", false, "Apply all six real completion modules (skips --real-races with a note if VC pool 0x84f50707 is not yet created)")
 		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
 		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
 			return code
@@ -1251,12 +1263,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		cur := raw
 		var actions []string
 		realOpts := gta6.RealCompletionOptions{
-			Stunts:       *realStunts || *realAll,
-			Robberies:    *realRobberies || *realAll,
-			Races:        *realRaces || *realAll,
-			Collectibles: *realCollectibles || *realAll,
-			Drones:       *realDrones || *realAll,
-			Hoops:        *realHoops || *realAll,
+			Stunts:            *realStunts || *realAll,
+			Robberies:         *realRobberies || *realAll,
+			Races:             *realRaces || *realAll,
+			SkipMissingVCPool: *realAll && !*realRaces,
+			Collectibles:      *realCollectibles || *realAll,
+			Drones:            *realDrones || *realAll,
+			Hoops:             *realHoops || *realAll,
 		}
 		if realOpts.Stunts || realOpts.Robberies || realOpts.Races || realOpts.Collectibles || realOpts.Drones || realOpts.Hoops {
 			var rActs []string

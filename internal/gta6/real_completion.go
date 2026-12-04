@@ -19,12 +19,13 @@ import (
 // records, flags, pools, and counters (Save Garage v1.48.0 logic) so the game keeps
 // them across saves and recalculates the 100% checklist faithfully.
 type RealCompletionOptions struct {
-	Stunts       bool // All 130 stunt jumps (incl. 130th 0x60b335d5), 25 base jumps, 242 bridges/knife flights + county counters
-	Robberies    bool // All 149 writable robbery locations + 13 likely vault banks in Discovery 0x940e954d + all robbery counters
-	Races        bool // All 9 Hit 'n' Run VC races + ContentPools 0xba7a26ca (10 VC + 1 Mud Club ContentIds) + ScriptContentPersistent 0xc5c89169
-	Collectibles bool // Proven collectibles in 0xe4fcc5fa: 12 magazines, 480 collectible cards, 34 luxury watches + counters
-	Drones       bool // All 14 Top Fun Drone venues x 3 routes = 42 routes + 14 venue fee unlock bits (Save Garage 1.49.0, PS5-tested)
-	Hoops        bool // All 100 basketball hoops + 5 county counters + 0xe4fcc5fa (1,5) + shot-stat floor + Eris challenge (Save Garage 1.49.0, PS5-tested)
+	Stunts            bool // All 130 stunt jumps (incl. 130th 0x60b335d5), 25 base jumps, 242 bridges/knife flights + county counters
+	Robberies         bool // All 149 writable robbery locations + 13 likely vault banks in Discovery 0x940e954d + all robbery counters
+	Races             bool // All 9 Hit 'n' Run VC races + ContentPools 0xba7a26ca (10 VC ContentIds) + ScriptContentPersistent 0xc5c89169
+	SkipMissingVCPool bool // When true (used by --real-all without explicit --real-races), skip races with a note if VC pool 0x84f50707 is absent
+	Collectibles      bool // Proven collectibles in 0xe4fcc5fa: 12 magazines, 480 collectible cards, 34 luxury watches + counters
+	Drones            bool // All 14 Top Fun Drone venues x 3 routes = 42 routes + 14 venue fee unlock bits (Save Garage 1.49.0, PS5-tested)
+	Hoops             bool // All 100 basketball hoops + 5 county counters + 0xe4fcc5fa (1,5) + shot-stat floor + Eris challenge (Save Garage 1.49.0, PS5-tested)
 }
 
 var statGroupTypes = map[string]string{
@@ -763,11 +764,12 @@ func applyRealRobberies(c *jsav.Container, st *statsEditor) ([]byte, bool, []str
 	return newDisc, true, []string{fmt.Sprintf("real robberies: updated %d + appended %d Discovery FlagState entries (149 locations + 13 likely vaults)", updatedLocs, appendedLocs)}, nil
 }
 
-// applyRealRaces completes Hit 'n' Run VC races (and Mud Club ContentId when pool 0x9ec1083f exists)
-// in stats, ContentPools (0xba7a26ca, pool 0x84f50707), and ScriptContentPersistent (0xc5c89169),
-// matching Save Garage 1.49.0 engine/activities2.py:332-339, 709-858.
-// V1: Refuses cleanly BEFORE modifying any stats if ContentPools or VC pool 0x84f50707 is missing.
-func applyRealRaces(c *jsav.Container, st *statsEditor) (map[uint32][]byte, []string, error) {
+// applyRealRaces completes Hit 'n' Run VC races in stats, ContentPools (0xba7a26ca,
+// pool 0x84f50707 — 10 VC ContentIds only, matching Save Garage 1.49.0 'vc' pick so
+// Mud Club is never marked won without full race stats; W1), and ScriptContentPersistent (0xc5c89169).
+// V1: Refuses cleanly BEFORE modifying any stats if ContentPools or VC pool 0x84f50707 is missing
+// (unless skipMissingPool is true for --real-all, in which case it skips races with a note; W3).
+func applyRealRaces(c *jsav.Container, st *statsEditor, skipMissingPool bool) (map[uint32][]byte, []string, error) {
 	const (
 		vcFinished uint32 = 0x5bf7f75e
 		vcFirst    uint32 = 0x6d65fff1
@@ -778,6 +780,9 @@ func applyRealRaces(c *jsav.Container, st *statsEditor) (map[uint32][]byte, []st
 	// V1: Validate ContentPools (0xba7a26ca) and game-created VC pool (0x84f50707) BEFORE mutating any stats!
 	poolBytes, hasPools := c.BlockBytes(BlockContentPools)
 	if !hasPools {
+		if skipMissingPool {
+			return nil, []string{"real races: skipped (ContentPools block 0xba7a26ca not yet created by the game)"}, nil
+		}
 		return nil, nil, fmt.Errorf("ContentPools block 0xba7a26ca missing: the game must create the Hit 'n' Run VC pool (0x84f50707) before --real-races can run")
 	}
 	poolBody, okDec, pErr := c.DecodeBlock(BlockContentPools)
@@ -788,7 +793,7 @@ func applyRealRaces(c *jsav.Container, st *statsEditor) (map[uint32][]byte, []st
 	if !okStates {
 		return nil, nil, fmt.Errorf("ContentPools contentPoolStates ($0x86ed7191) missing (layout_changed)")
 	}
-	vcIdx, offroadIdx := -1, -1
+	vcIdx := -1
 	for i, rawSt := range states {
 		sm, ok := rawSt.(map[string]any)
 		if !ok {
@@ -797,11 +802,13 @@ func applyRealRaces(c *jsav.Container, st *statsEditor) (map[uint32][]byte, []st
 		k, _ := sm["$key"].(string)
 		if strings.EqualFold(k, "0x84f50707") {
 			vcIdx = i
-		} else if strings.EqualFold(k, "0x9ec1083f") {
-			offroadIdx = i
+			break
 		}
 	}
 	if vcIdx < 0 {
+		if skipMissingPool {
+			return nil, []string{"real races: skipped (Hit 'n' Run VC pool 0x84f50707 not yet created by the game)"}, nil
+		}
 		return nil, nil, fmt.Errorf("Hit 'n' Run VC pool (0x84f50707) not found in ContentPools (0xba7a26ca): the game must create the VC pool first before --real-races can run")
 	}
 	if vcMap, ok := states[vcIdx].(map[string]any); !ok {
@@ -810,9 +817,9 @@ func applyRealRaces(c *jsav.Container, st *statsEditor) (map[uint32][]byte, []st
 		return nil, nil, fmt.Errorf("Hit 'n' Run VC pool (0x84f50707) missing contentUnlocks ($0xee18971a) (layout_changed)")
 	}
 
-	// Update ContentPools (10 VC ContentIds in 0x84f50707 + 1 Mud Club ContentId in 0x9ec1083f if present)
+	// Update ContentPools (W1: 10 VC ContentIds in 0x84f50707 only — never write Mud Club without full race stats)
 	repl := make(map[uint32][]byte)
-	var poolAdded, mudAdded, bestUpdated, bestAdded int
+	var poolAdded, bestUpdated, bestAdded int
 	type pair struct {
 		cid int64
 		u   uint32
@@ -879,12 +886,6 @@ func applyRealRaces(c *jsav.Container, st *statsEditor) (map[uint32][]byte, []st
 	poolAdded, errPool = appendPoolEntries(vcIdx, hitNRunVCContentIDs)
 	if errPool != nil {
 		return nil, nil, errPool
-	}
-	if offroadIdx >= 0 {
-		mudAdded, errPool = appendPoolEntries(offroadIdx, mudClubContentIDs)
-		if errPool != nil {
-			return nil, nil, errPool
-		}
 	}
 	if poolChanged {
 		repl[BlockContentPools] = nextPool
@@ -986,7 +987,7 @@ func applyRealRaces(c *jsav.Container, st *statsEditor) (map[uint32][]byte, []st
 		}
 	}
 
-	return repl, []string{fmt.Sprintf("real races (Hit 'n' Run VC + Save Garage 1.49.0): newly won %d/9 VC races, ContentPools +%d VC (10 ContentIds) +%d Mud Club entries, ScriptContentPersistent +%d/%d updated (Front & Rear Underglow)", newWon, poolAdded, mudAdded, bestAdded, bestUpdated)}, nil
+	return repl, []string{fmt.Sprintf("real races (Hit 'n' Run VC): newly won %d/9 VC races, ContentPools +%d VC entries (10 ContentIds), ScriptContentPersistent +%d/%d updated (Front & Rear Underglow)", newWon, poolAdded, bestAdded, bestUpdated)}, nil
 }
 
 // readSaveTimestampSec reads the save's real Unix timestamp from ScriptInitialSpawn
@@ -1504,7 +1505,7 @@ func EditRealCompletion(raw []byte, opts RealCompletionOptions) ([]byte, []strin
 		actions = append(actions, acts...)
 	}
 	if opts.Races {
-		raceRepl, acts, err := applyRealRaces(c, st)
+		raceRepl, acts, err := applyRealRaces(c, st, opts.SkipMissingVCPool)
 		if err != nil {
 			return nil, nil, err
 		}

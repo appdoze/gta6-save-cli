@@ -235,6 +235,7 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 		return nil, nil, fmt.Errorf("no repair specified (valid: uids, parents, dupes, health, money-caps, make-spendable, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all)")
 	}
 	if want["all"] {
+		want["dupes"] = true
 		want["uids"] = true
 		want["parents"] = true
 		want["health"] = true
@@ -244,7 +245,19 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 	cur := raw
 	var actions []string
 
-	// 1. Repair duplicate inventory UIDs across all 5 tables of Jason's inventory AND update Jason's parent register ($0xd558e4da)
+	// 0. W2: Run Save Garage 1.49.0 invrepair (exact duplicate rows & repeated $0xabb1e011 entries)
+	// BEFORE "uids" so copied rows are removed cleanly instead of being turned into real extra items!
+	if want["dupes"] {
+		next, acts, err := RepairInventoryDuplicates(cur)
+		if err != nil {
+			return nil, nil, err
+		}
+		cur = next
+		actions = append(actions, acts...)
+	}
+
+	// 1. Repair duplicate inventory UIDs across all 5 tables of Jason's inventory AND update Jason's parent register ($0xd558e4da).
+	// W2: Always skip exact duplicate rows (they belong to `dupes`, never reassigning them into a second real item).
 	if want["uids"] {
 		c, err := jsav.Parse(cur)
 		if err != nil {
@@ -256,6 +269,7 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 				c0, ok0 := containers[0].(map[string]any)
 				c1, ok1 := containers[1].(map[string]any)
 				if ok0 && ok1 {
+					jasonDupPlan, _ := diagnoseCharInventoryDuplicates(c1, 1, "Jason")
 					used := collectAllInventoryUIDs(inv)
 					seenLucia := make(map[uint64]bool)
 					for _, tkey := range inventoryTableKeys {
@@ -296,7 +310,8 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 					seenJason := make(map[uint64]bool)
 					fixed := 0
 
-					for _, tkey := range inventoryTableKeys {
+					for ti, tkey := range inventoryTableKeys {
+						listNum := ti + 1
 						sub, ok := c1[tkey].(map[string]any)
 						if !ok {
 							continue
@@ -313,6 +328,10 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 							}
 							// G1: Never reassign Jason's sp_player row (item 0x48c58e62)
 							if i < len(items) && items[i] == ItemSPPlayer {
+								continue
+							}
+							// W2: Never reassign an exact copied row (leave it for `doctor --repair dupes`)
+							if jasonDupPlan != nil && jasonDupPlan.DropByList[listNum][i] {
 								continue
 							}
 							key := uint64(u)
@@ -382,16 +401,6 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 	// 1b. R1: Compact unused ParentGuids ($0xd558e4da) entries and renumber $0xc5730137 across all 5 tables
 	if want["parents"] {
 		next, acts, err := repairUnusedParentEntries(cur)
-		if err != nil {
-			return nil, nil, err
-		}
-		cur = next
-		actions = append(actions, acts...)
-	}
-
-	// 1b2. Save Garage 1.49.0 invrepair: drop exact duplicate inventory rows & repeated $0xabb1e011 entries (explicit opt-in)
-	if want["dupes"] {
-		next, acts, err := RepairInventoryDuplicates(cur)
 		if err != nil {
 			return nil, nil, err
 		}
