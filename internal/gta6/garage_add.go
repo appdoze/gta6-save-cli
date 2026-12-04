@@ -134,9 +134,120 @@ func resolveGarageParentIdx(inv0, vsub map[string]any, tplIdx int) (int64, error
 	return 0, nil
 }
 
+// resolveFreeGarageSpot locates a genuine unoccupied garage spot inside an owned
+// garage_01 / garage_02 / garage_03 container (slotid_garage) in inv0.$0xfc8f2620,
+// returning (parentIdx, slotHash, propHash, newParentUID, found).
+// If the empty garage container's UID is not yet in $0xd558e4da, newParentUID is
+// returned so the caller can register it atomically at parentIdx.
+// Source: Save Garage engine/garage.py:311-316.
+func resolveFreeGarageSpot(inv0, vsub map[string]any) (parentIdx int64, slotHash uint32, propHash uint32, newParentUID int64, found bool) {
+	mainSub, ok := inv0["$0xfc8f2620"].(map[string]any)
+	if !ok {
+		return 0, 0, 0, 0, false
+	}
+	reg := extractInt64Data(inv0["$0xd558e4da"])
+	if len(reg) == 0 {
+		return 0, 0, 0, 0, false
+	}
+	regIdxByUID := make(map[uint64]int64, len(reg))
+	for i, u := range reg {
+		regIdxByUID[uint64(u)] = int64(i)
+	}
+	mainUIDs := extractInt64Data(mainSub["$0xb4bfeab1"])
+	mainParents := extractInt64Data(mainSub["$0xc5730137"])
+	mainItems := extractUint32Data(mainSub["$0xbe8e255c"])
+	mainSlots := extractUint32Data(mainSub["$0x12ae4287"])
+	nMain := len(mainUIDs)
+	if len(mainParents) < nMain {
+		nMain = len(mainParents)
+	}
+	if len(mainItems) < nMain {
+		nMain = len(mainItems)
+	}
+	if len(mainSlots) < nMain {
+		nMain = len(mainSlots)
+	}
+	itemByUID := make(map[uint64]uint32, nMain)
+	for i := 0; i < nMain; i++ {
+		itemByUID[uint64(mainUIDs[i])] = mainItems[i]
+	}
+
+	// Build set of occupied (parentIdx, slotHash) pairs from vsub
+	vParents := extractInt64Data(vsub["$0xc5730137"])
+	vSlots := extractUint32Data(vsub["$0x12ae4287"])
+	type spotKey struct {
+		p int64
+		s uint32
+	}
+	occupied := make(map[spotKey]bool, len(vParents))
+	for i := 0; i < len(vParents) && i < len(vSlots); i++ {
+		occupied[spotKey{vParents[i], vSlots[i]}] = true
+	}
+
+	g1 := joaat.Hash("garage_01")
+	g2 := joaat.Hash("garage_02")
+	g3 := joaat.Hash("garage_03")
+	slotGarage := joaat.Hash("slotid_garage")
+	spots := [3]uint32{
+		joaat.Hash("slotid_vehicle_0"),
+		joaat.Hash("slotid_vehicle_1"),
+		joaat.Hash("slotid_vehicle_2"),
+	}
+	spotOrders := map[int][]int{
+		1: {0},
+		2: {1, 0}, // Save Garage garage.py:316 SPOT_ORDER[(2, False)] = (1, 0)
+		3: {0, 1, 2},
+	}
+
+	// Two passes: prefer garages already in $0xd558e4da first, then empty unregistered garages
+	for pass := 0; pass < 2; pass++ {
+		for i := 0; i < nMain; i++ {
+			if mainSlots[i] != slotGarage {
+				continue
+			}
+			capN := 0
+			switch mainItems[i] {
+			case g1:
+				capN = 1
+			case g2:
+				capN = 2
+			case g3:
+				capN = 3
+			default:
+				continue
+			}
+			var propH uint32
+			if pIdx := mainParents[i]; pIdx >= 0 && int(pIdx) < len(reg) {
+				propH = itemByUID[uint64(reg[pIdx])]
+			}
+			pIdx, inReg := regIdxByUID[uint64(mainUIDs[i])]
+			if pass == 0 && !inReg {
+				continue
+			}
+			if pass == 1 && inReg {
+				continue
+			}
+			if !inReg {
+				pIdx = int64(len(reg))
+			}
+			for _, k := range spotOrders[capN] {
+				sh := spots[k]
+				if !occupied[spotKey{pIdx, sh}] {
+					var addUID int64
+					if !inReg {
+						addUID = mainUIDs[i]
+					}
+					return pIdx, sh, propH, addUID, true
+				}
+			}
+		}
+	}
+	return 0, 0, 0, 0, false
+}
+
 // AddStockVehicle appends a stock catalog vehicle row into inv[0].$0x6ebbccb1,
-// using the build's inventory ItemHash, picking a free slotid_vehicle_N slot,
-// resolving a valid parent register index (including for empty garages),
+// using the build's inventory ItemHash, picking a free garage spot (preferring real owned
+// garage_01/02/03 spots in $0xfc8f2620 before falling back to slotid_vehicle_N),
 // updating every parallel column (wrapped and raw), and registering in $0xabb1e011.
 func AddStockVehicle(raw []byte, spec StockVehicleInput, allowAircraft, allowUnconfirmed bool) ([]byte, string, error) {
 	itemH := spec.ItemHash
@@ -191,13 +302,17 @@ func AddStockVehicle(raw []byte, spec StockVehicleInput, allowAircraft, allowUnc
 		}
 	}
 
-	parentIdx, err := resolveGarageParentIdx(inv0, vsub, tplIdx)
-	if err != nil {
-		return nil, "", err
-	}
-	slotHash, err := findFreeVehicleSlot(vsub)
-	if err != nil {
-		return nil, "", err
+	parentIdx, slotHash, propHash, appendParentUID, foundRealSpot := resolveFreeGarageSpot(inv0, vsub)
+	if !foundRealSpot {
+		var err error
+		parentIdx, err = resolveGarageParentIdx(inv0, vsub, tplIdx)
+		if err != nil {
+			return nil, "", err
+		}
+		slotHash, err = findFreeVehicleSlot(vsub)
+		if err != nil {
+			return nil, "", err
+		}
 	}
 	newUID := nextFreeInventoryUID(inv)
 
@@ -255,11 +370,11 @@ func AddStockVehicle(raw []byte, spec StockVehicleInput, allowAircraft, allowUnc
 		blobInts[i] = int64(b)
 	}
 	newRecord := map[string]any{
-		"$0x1b60404d": int64(int32(freshPID)),
+		"$0x1b60404d": int64(freshPID),
 		"$0x68c27e33": 1,
-		"$0x5405a4f4": int64(int32(crc)),
+		"$0x5405a4f4": int64(crc),
 		"$0x08ccb621": map[string]any{
-			"$content": "byte_array",
+			"$content": "char_array",
 			"$data":    blobInts,
 		},
 	}
@@ -284,14 +399,36 @@ func AddStockVehicle(raw []byte, spec StockVehicleInput, allowAircraft, allowUnc
 		"$0xbe8e255c": int64(itemH),
 		"$0x12ae4287": int64(slotHash),
 		"$0xe3fead7a": 1,
-		"$0xd65b1f97": int64(int32(freshPID)),    // linked 0x7e56d644 record ID (G2)
+		"$0x3ac987de": 0,                         // V_IMPOUND = 0
+		"$0xc63eb2eb": int64(int32(slotHash)),    // V_PARK = slotHash (signed int32)
 		"$0x851442d9": int64(int32(freshSerial)), // fresh unique serial (Save Garage garage.py:287)
-		"$0x28ce0fff": GarageVehBitSet,           // VehicleBitSets = 32 (0x20) (G11)
-		"$0x6a775761": 0,                         // LastRadioStations = 0
+		"$0xb3d46c50": 0,
+		"$0xa5a2cfed": 0,
+		"$0xd65b1f97": int64(int32(freshPID)), // linked 0x7e56d644 record ID (G2)
+		"$0x28ce0fff": GarageVehBitSet,        // VehicleBitSets = 32 (0x20) (G11)
+		"$0xfb1eff6a": 0,                      // V_OWNER = 0
+		"$0xb4ca9f4d": int64(int32(propHash)), // V_PROP = owning property hash (0 if fallback)
+		"$0xa0481ea1": 0,                      // V_REPAIR = 0
+		"$0xcba9e511": 0,                      // V_PRESET = 0
+		"$0x6a775761": 0,                      // LastRadioStations = 0
 	}
 
 	blkBytes, _ := c.BlockBytes(BlockInventory)
 	ent, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockInventory))
+	if appendParentUID != 0 {
+		reg := extractInt64Data(inv0["$0xd558e4da"])
+		reg = append(append([]int64(nil), reg...), appendParentUID)
+		regPath := "$0x789bdd41.0.$0xd558e4da.$data"
+		if _, isArr := inv0["$0xd558e4da"].([]any); isArr {
+			regPath = "$0x789bdd41.0.$0xd558e4da"
+		}
+		p := jsav.ExpandBlockPath(ent, blkBytes, regPath)
+		var rErr error
+		blkBytes, _, _, rErr = jsav.EditJSONPath(blkBytes, p, formatInt64ArrayJSON(reg), false)
+		if rErr != nil {
+			return nil, "", fmt.Errorf("register empty garage parent UID in $0xd558e4da: %w", rErr)
+		}
+	}
 	cur, err := appendVehicleRow(ent, blkBytes, inv0, vsub, len(models), tplIdx, rowOverrides)
 	if err != nil {
 		return nil, "", err
@@ -350,13 +487,17 @@ func ImportVehicleDonor(raw []byte, donor *VehicleDonor, allowAircraft bool) ([]
 	if len(models) > 0 {
 		tplIdx = 0
 	}
-	parentIdx, err := resolveGarageParentIdx(inv0, vsub, tplIdx)
-	if err != nil {
-		return nil, "", err
-	}
-	slotHash, err := findFreeVehicleSlot(vsub)
-	if err != nil {
-		return nil, "", err
+	parentIdx, slotHash, propHash, appendParentUID, foundRealSpot := resolveFreeGarageSpot(inv0, vsub)
+	if !foundRealSpot {
+		var err error
+		parentIdx, err = resolveGarageParentIdx(inv0, vsub, tplIdx)
+		if err != nil {
+			return nil, "", err
+		}
+		slotHash, err = findFreeVehicleSlot(vsub)
+		if err != nil {
+			return nil, "", err
+		}
 	}
 	newUID := nextFreeInventoryUID(inv)
 
@@ -370,6 +511,10 @@ func ImportVehicleDonor(raw []byte, donor *VehicleDonor, allowAircraft bool) ([]
 	overrides["$0xc5730137"] = parentIdx
 	overrides["$0xbe8e255c"] = int64(modelH)
 	overrides["$0x12ae4287"] = int64(slotHash)
+	overrides["$0xc63eb2eb"] = int64(int32(slotHash))
+	if propHash != 0 {
+		overrides["$0xb4ca9f4d"] = int64(int32(propHash))
+	}
 	overrides["$0xd65b1f97"] = 0 // set below only if a valid payload is actually appended
 
 	replacements := map[uint32][]byte{}
@@ -468,6 +613,20 @@ func ImportVehicleDonor(raw []byte, donor *VehicleDonor, allowAircraft bool) ([]
 
 	blkBytes, _ := c.BlockBytes(BlockInventory)
 	ent, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockInventory))
+	if appendParentUID != 0 {
+		reg := extractInt64Data(inv0["$0xd558e4da"])
+		reg = append(append([]int64(nil), reg...), appendParentUID)
+		regPath := "$0x789bdd41.0.$0xd558e4da.$data"
+		if _, isArr := inv0["$0xd558e4da"].([]any); isArr {
+			regPath = "$0x789bdd41.0.$0xd558e4da"
+		}
+		p := jsav.ExpandBlockPath(ent, blkBytes, regPath)
+		var rErr error
+		blkBytes, _, _, rErr = jsav.EditJSONPath(blkBytes, p, formatInt64ArrayJSON(reg), false)
+		if rErr != nil {
+			return nil, "", fmt.Errorf("register empty garage parent UID in $0xd558e4da: %w", rErr)
+		}
+	}
 	curInv, err := appendVehicleRow(ent, blkBytes, inv0, vsub, len(models), tplIdx, overrides)
 	if err != nil {
 		return nil, "", err
@@ -509,8 +668,9 @@ func appendVehicleRow(ent jsav.BlockEntry, blkBytes []byte, inv0, vsub map[strin
 			var defElem any = false
 			if k == "$0x953769aa" {
 				defElem = true
-			}
-			if tplIdx >= 0 && tplIdx < len(rawArr) {
+			} else if k == "$0x63b44f39" {
+				defElem = false
+			} else if tplIdx >= 0 && tplIdx < len(rawArr) {
 				defElem = rawArr[tplIdx]
 			}
 			nextArr := append(append([]any(nil), rawArr...), defElem)

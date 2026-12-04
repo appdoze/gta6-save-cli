@@ -922,7 +922,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		file := fs.String("file", "", "Path to JSAV save or ZIP")
 		ze := fs.String("zip-entry", "", "Optional ZIP entry")
 		list := fs.Bool("list", false, "List all garage vehicles with plates & risk flags")
-		addCar := fs.String("add-car", "", "Add a stock vehicle from the synced 194-build catalog by name, model, or 0x hash")
+		addCar := fs.String("add-car", "", "Add a stock vehicle from the synced 194-build catalog or built-in big vehicles by name, model, or 0x hash")
+		addBig := fs.String("add-big", "", "Add PS5-tested big vehicle(s) callable from ScooterBrothers app: rhino, brigade, marshall, or all")
 		importCar := fs.String("import-car", "", "Import a VehicleDonor JSON file (exported via --export-idx)")
 		allowAir := fs.Bool("allow-aircraft", false, "Allow adding/importing aircraft models (unsafe on PS5)")
 		allowExp := fs.Bool("allow-experimental", false, "Allow adding vehicle builds not yet marked ps5_confirmed")
@@ -948,11 +949,58 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "error:", err)
 			return 1
 		}
-		if *addCar != "" {
-			spec, err := resolveCatalogVehicleBuild("", *addCar)
-			if err != nil {
-				fmt.Fprintln(stderr, "error:", err)
+		if *addBig != "" {
+			var specs []gta6.StockVehicleInput
+			q := strings.ToLower(strings.TrimSpace(*addBig))
+			if q == "all" {
+				specs = append(specs, gta6.BuiltinBigVehicles...)
+			} else {
+				for _, part := range strings.Split(*addBig, ",") {
+					part = strings.TrimSpace(part)
+					if part == "" {
+						continue
+					}
+					spec, ok := gta6.LookupBigVehicle(part)
+					if !ok {
+						fmt.Fprintf(stderr, "error: unknown big vehicle %q (expected rhino, brigade, marshall, or all)\n", part)
+						return 1
+					}
+					specs = append(specs, spec)
+				}
+			}
+			if len(specs) == 0 {
+				fmt.Fprintln(stderr, "error: --add-big requires rhino, brigade, marshall, or all")
 				return 1
+			}
+			cur := raw
+			var actions []string
+			for _, spec := range specs {
+				if *plateText != "" {
+					spec.Plate = *plateText
+				}
+				var msg string
+				cur, msg, err = gta6.AddStockVehicle(cur, spec, *allowAir, *allowExp)
+				if err != nil {
+					fmt.Fprintln(stderr, "error:", err)
+					return 1
+				}
+				actions = append(actions, msg+" [PS5-tested: call via ScooterBrothers app; too large to drive out of garage door]")
+			}
+			return finishMutation(t, raw, cur, actions, *apply, stdout, stderr)
+		}
+		if *addCar != "" {
+			var spec gta6.StockVehicleInput
+			if bigSpec, ok := gta6.LookupBigVehicle(*addCar); ok {
+				spec = bigSpec
+			} else {
+				spec, err = resolveCatalogVehicleBuild("", *addCar)
+				if err != nil {
+					fmt.Fprintln(stderr, "error:", err)
+					return 1
+				}
+			}
+			if *plateText != "" {
+				spec.Plate = *plateText
 			}
 			next, msg, err := gta6.AddStockVehicle(raw, spec, *allowAir, *allowExp)
 			if err != nil {
@@ -1051,6 +1099,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			fmt.Fprintln(stderr, "error:", err)
 			return 1
+		}
+		for i := range vehs {
+			if big, ok := gta6.LookupBigVehicle(vehs[i].ModelHash); ok && strings.HasPrefix(vehs[i].Name, "0x") {
+				vehs[i].Name = big.Name
+			}
 		}
 		if cat, err := catalog.Load(""); err == nil {
 			for i := range vehs {

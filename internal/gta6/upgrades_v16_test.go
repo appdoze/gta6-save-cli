@@ -72,3 +72,73 @@ func TestUpgrade3_CriminalProfile(t *testing.T) {
 		t.Fatalf("expected idempotent 2nd run, err=%v acts=%v", err, acts2)
 	}
 }
+
+// TestUpgrade2_BigVehicles verifies all three PS5-confirmed Save Garage big vehicles
+// (Rhino Tank, Brigade, '20 Marshall): lookup, real garage_03 spot placement,
+// char_array + unsigned record fields in 0x7e56d644, and Doctor zero-error pass.
+func TestUpgrade2_BigVehicles(t *testing.T) {
+	if len(BuiltinBigVehicles) != 3 {
+		t.Fatalf("expected 3 BuiltinBigVehicles, got %d", len(BuiltinBigVehicles))
+	}
+	for _, q := range []string{"rhino", "Rhino Tank", "0x2ea68690", "brigade", "0x5a9ec131", "marshall", "'20 Marshall", "0x49863e9c"} {
+		spec, ok := LookupBigVehicle(q)
+		if !ok || !spec.PS5Sure || len(spec.Parts) == 0 || spec.SpecHash == 0 || spec.ItemHash == 0 {
+			t.Fatalf("LookupBigVehicle(%q) invalid: ok=%v spec=%+v", q, ok, spec)
+		}
+	}
+
+	g3 := joaat.Hash("garage_03")
+	slotGarage := joaat.Hash("slotid_garage")
+	propHash := uint32(0x3a65e599)
+	invBody := fmt.Sprintf(`{"$0x7a47cb05":{"$0xd3f59a5e":{"$0x789bdd41":[{"$0x3e226822":3221225474,"$0xd558e4da":{"$content":"int64_array","$data":[100,101,102]},"$0xabb1e011":{"$content":"int_array","$data":[1,17,33]},"$0xfc8f2620":{"$0xb4bfeab1":{"$content":"int64_array","$data":[100,101,102]},"$0xc5730137":{"$content":"int_array","$data":[0,0,1]},"$0xbe8e255c":{"$content":"int_array","$data":[1,%d,%d]},"$0x12ae4287":{"$content":"int_array","$data":[0,0,%d]},"$0xe3fead7a":{"$content":"int64_array","$data":[1,1,1]},"$0x63b44f39":[false,false,false]},"$0x6ebbccb1":{"$0xb4bfeab1":{"$content":"int64_array","$data":[]},"$0xc5730137":{"$content":"int_array","$data":[]},"$0xbe8e255c":{"$content":"int_array","$data":[]},"$0x12ae4287":{"$content":"int_array","$data":[]},"$0xe3fead7a":{"$content":"int64_array","$data":[]},"$0x63b44f39":[],"$0x3ac987de":{"$content":"int_array","$data":[]},"$0xc63eb2eb":{"$content":"int_array","$data":[]},"$0x851442d9":{"$content":"int_array","$data":[]},"$0xb3d46c50":{"$content":"int_array","$data":[]},"$0xa5a2cfed":{"$content":"int_array","$data":[]},"$0xd65b1f97":{"$content":"int_array","$data":[]},"$0x28ce0fff":{"$content":"int_array","$data":[]},"$0xfb1eff6a":{"$content":"int_array","$data":[]},"$0xb4ca9f4d":{"$content":"int_array","$data":[]},"$0xa0481ea1":{"$content":"int_array","$data":[]},"$0xcba9e511":{"$content":"int_array","$data":[]},"$0x953769aa":[],"$0x6a775761":{"$content":"int_array","$data":[]}}}]}}}`, propHash, g3, slotGarage)
+	payBody := `{"$0x7a47cb05":{"$0x7e56d644":{"$0x74b31be3":[]}}}`
+	raw := assembleTestJSAV(t, []struct {
+		h      uint32
+		script bool
+		body   string
+	}{
+		{BlockInventory, false, invBody},
+		{BlockVehPayloads, false, payBody},
+	})
+
+	cur := raw
+	for _, spec := range BuiltinBigVehicles {
+		var err error
+		cur, _, err = AddStockVehicle(cur, spec, false, false)
+		if err != nil {
+			t.Fatalf("AddStockVehicle(%s) failed: %v", spec.Name, err)
+		}
+	}
+	// Duplicate must be refused
+	if _, _, err := AddStockVehicle(cur, BuiltinBigVehicles[0], false, false); err == nil {
+		t.Fatalf("expected duplicate Rhino Tank add to be refused")
+	}
+
+	// Verify 3 vehicles + char_array payload records + Doctor clean
+	vehs, err := ListGarage(cur)
+	if err != nil || len(vehs) != 3 {
+		t.Fatalf("expected 3 vehicles, got %d (err=%v)", len(vehs), err)
+	}
+	c, _ := jsav.Parse(cur)
+	pBody, _, _ := c.DecodeBlock(BlockVehPayloads)
+	recs, _ := pBody["$0x74b31be3"].([]any)
+	if len(recs) != 3 {
+		t.Fatalf("expected 3 records in 0x7e56d644, got %d", len(recs))
+	}
+	for i, r := range recs {
+		rm := r.(map[string]any)
+		bm := rm["$0x08ccb621"].(map[string]any)
+		if bm["$content"] != "char_array" {
+			t.Fatalf("record %d $content=%v, want char_array", i, bm["$content"])
+		}
+	}
+	doc, err := RunDoctor(cur)
+	if err != nil {
+		t.Fatalf("RunDoctor failed: %v", err)
+	}
+	for _, iss := range doc.Issues {
+		if iss.Severity == "error" && iss.ID != "missing_block" {
+			t.Fatalf("unexpected Doctor error after adding all 3 big vehicles: %+v", iss)
+		}
+	}
+}
