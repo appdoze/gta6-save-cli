@@ -922,6 +922,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		file := fs.String("file", "", "Path to JSAV save or ZIP")
 		ze := fs.String("zip-entry", "", "Optional ZIP entry")
 		list := fs.Bool("list", false, "List all garage vehicles with plates & risk flags")
+		listStolen := fs.Bool("list-stolen", false, "List unlisted stolen street vehicles found in block 0x7e56d644 with Keep-it eligibility")
+		keepStolen := fs.String("keep-stolen", "", "[EXPERIMENTAL — Neon Tide v0.6.14 trial] Convert stolen street car(s) into owned garage cars (all, index, 0x record ID, or name; strips trackers, keeps fuel/damage/plate, converts stolen police cars to normal spec keeping police parts)")
 		addCar := fs.String("add-car", "", "Add a stock vehicle from the synced 194-build catalog or built-in big vehicles by name, model, or 0x hash")
 		addBig := fs.String("add-big", "", "Add PS5-tested big vehicle(s) callable from ScooterBrothers app: rhino, brigade, marshall, or all")
 		importCar := fs.String("import-car", "", "Import a VehicleDonor JSON file (exported via --export-idx)")
@@ -948,6 +950,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			fmt.Fprintln(stderr, "error:", err)
 			return 1
+		}
+		if *listStolen {
+			stolen, err := gta6.ListStolenVehicles(raw)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			printJSON(stdout, map[string]any{"file": t.Display(), "count": len(stolen), "stolen_vehicles": stolen})
+			return 0
+		}
+		if *keepStolen != "" {
+			next, acts, err := gta6.KeepStolenVehicles(raw, *keepStolen, *allowExp)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			return finishMutation(t, raw, next, acts, *apply, stdout, stderr)
 		}
 		if *addBig != "" {
 			var specs []gta6.StockVehicleInput
