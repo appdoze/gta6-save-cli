@@ -33,7 +33,7 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 # Semantic + block-level diff between two saves
 .\bin\gta6lab.exe diff --a .\SARC0006 --b .\SARC0000
 
-# JOAAT-32 hashing & built-in offline lookup (13,534 named items from MIT gta6-hash-database + tarekmania/gta6-namehash confirmed.json, no --db needed!)
+# JOAAT-32 hashing & built-in offline lookup (13,587 named items from MIT gta6-hash-database + tarekmania/gta6-namehash confirmed.json + 53 save-hash names, no --db needed!)
 .\bin\gta6lab.exe hash --joaat total_progress
 .\bin\gta6lab.exe hash --hash 0x5082e933
 .\bin\gta6lab.exe hash --find "rhino"

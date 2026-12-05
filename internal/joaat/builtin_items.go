@@ -13,9 +13,10 @@ import (
 var embeddedSaveItemsGZ []byte
 
 // ItemEntry describes a decoded GTA VI hash from MIT NotHGM/gta6-hash-database
-// (data/save/items.tsv at commit 3e1f798: 5,727 named save items) merged with
+// (data/save/items.tsv at commit 3e1f798: 5,727 named save items), merged with
 // confirmed-only hashes from MIT tarekmania/gta6-namehash (confirmed.json: +7,807
-// verified lowercase/case-sensitive RAGE names; 13,534 total named entries offline).
+// verified lowercase/case-sensitive RAGE names) plus +53 verified RPF9/save-hash
+// names (13,587 total named entries offline).
 type ItemEntry struct {
 	Hash       string `json:"hash"`
 	Name       string `json:"name,omitempty"`

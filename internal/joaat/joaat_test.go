@@ -17,11 +17,27 @@ func TestHash(t *testing.T) {
 	if got := HashExact("savedChallengeSets"); got != 0x0d01aa6b {
 		t.Fatalf("HashExact(savedChallengeSets) = 0x%08x, want 0x0d01aa6b", got)
 	}
-	if cnt := BuiltinNamedItemCount(); cnt < 13500 {
-		t.Fatalf("expected >=13500 built-in named hashes (gta6-hash-database + tarekmania/gta6-namehash confirmed), got %d", cnt)
+	if cnt := BuiltinNamedItemCount(); cnt < 13587 {
+		t.Fatalf("expected >=13587 built-in named hashes, got %d", cnt)
 	}
 	if ent, ok := LookupBuiltinItem(0x000345c0); !ok || ent.Name != "Gait_Run" {
 		t.Fatalf("expected MIT tarekmania/gta6-namehash confirmed entry 0x000345c0=Gait_Run, got (%+v, %v)", ent, ok)
+	}
+	// Verify newly merged save-hash names (both lowercase and case-sensitive NULL)
+	for hashVal, wantName := range map[uint32]string{
+		0xb09393b7: "flowchapter1complete",
+		0xeddb44f0: "tv/news_nar_wzl_rob_bank",
+		0xde5b4ebf: "ant_chase_autolaunch",
+		0x99a4bb09: "policestation",
+		0x209f39e2: "NULL",
+	} {
+		ent, ok := LookupBuiltinItem(hashVal)
+		if !ok || ent.Name != wantName {
+			t.Fatalf("expected builtin 0x%08x=%q, got (%+v, %v)", hashVal, wantName, ent, ok)
+		}
+		if Hash(ent.Name) != hashVal && HashExact(ent.Name) != hashVal {
+			t.Fatalf("builtin 0x%08x (%q) failed JOAAT self-verification", hashVal, ent.Name)
+		}
 	}
 	if got, err := ParseHash("$0xd3526971"); err != nil || got != 0xd3526971 {
 		t.Fatalf("ParseHash($0xd3526971) = 0x%08x, err=%v", got, err)
