@@ -23,6 +23,7 @@ type ItemEntry struct {
 	Confidence string `json:"confidence,omitempty"`
 	GameLabel  string `json:"game_label,omitempty"`
 	Meaning    string `json:"meaning,omitempty"`
+	Source     string `json:"source,omitempty"`
 }
 
 var (
@@ -64,6 +65,9 @@ func loadBuiltinItems() {
 			}
 			if len(fields) > 4 {
 				ent.Meaning = strings.TrimSpace(fields[4])
+			}
+			if len(fields) > 7 {
+				ent.Source = strings.TrimSpace(fields[7])
 			}
 			if ent.Name == "" && ent.GameLabel == "" && ent.Meaning == "" {
 				continue

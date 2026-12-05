@@ -20,10 +20,10 @@ func TestHash(t *testing.T) {
 	if cnt := BuiltinNamedItemCount(); cnt < 13587 {
 		t.Fatalf("expected >=13587 built-in named hashes, got %d", cnt)
 	}
-	if ent, ok := LookupBuiltinItem(0x000345c0); !ok || ent.Name != "Gait_Run" {
-		t.Fatalf("expected MIT tarekmania/gta6-namehash confirmed entry 0x000345c0=Gait_Run, got (%+v, %v)", ent, ok)
+	if ent, ok := LookupBuiltinItem(0x000345c0); !ok || ent.Name != "Gait_Run" || ent.Meaning != "" || ent.Source != "tarekmania/gta6-namehash (MIT)" {
+		t.Fatalf("expected MIT tarekmania/gta6-namehash confirmed entry 0x000345c0=Gait_Run in Source (not Meaning), got (%+v, %v)", ent, ok)
 	}
-	// Verify newly merged save-hash names (both lowercase and case-sensitive NULL)
+	// Verify newly merged save-hash names (both lowercase and case-sensitive NULL) and Q5 Source column
 	for hashVal, wantName := range map[uint32]string{
 		0xb09393b7: "flowchapter1complete",
 		0xeddb44f0: "tv/news_nar_wzl_rob_bank",
@@ -34,6 +34,9 @@ func TestHash(t *testing.T) {
 		ent, ok := LookupBuiltinItem(hashVal)
 		if !ok || ent.Name != wantName {
 			t.Fatalf("expected builtin 0x%08x=%q, got (%+v, %v)", hashVal, wantName, ent, ok)
+		}
+		if ent.Meaning != "" || ent.Source != "rpf9/save-hash harvest" {
+			t.Fatalf("Q5 regression: 0x%08x (%q) must store provenance in Source, not Meaning: %+v", hashVal, ent.Name, ent)
 		}
 		if Hash(ent.Name) != hashVal && HashExact(ent.Name) != hashVal {
 			t.Fatalf("builtin 0x%08x (%q) failed JOAAT self-verification", hashVal, ent.Name)
