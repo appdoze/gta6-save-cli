@@ -14,7 +14,9 @@ import (
 
 // ParseMoneyAmount parses human-friendly GTA VI money amounts (Vice Editor shorthand):
 // plain integers ("20000"), comma/dollar formatted ("$20,000", "20,000"), and k/m/b
-// decimal suffixes ("20k", "1.5m", "$2.5M", "1b"). Rejects negative or non-finite values.
+// decimal suffixes ("20k", "1.5m", "$2.5M", "1b"). Rejects negative values, scientific
+// notation ("1e6"), bad comma grouping ("20,0"), non-integer dollar results ("1.2345k"),
+// or overflow.
 func ParseMoneyAmount(raw string) (int64, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -22,46 +24,117 @@ func ParseMoneyAmount(raw string) (int64, error) {
 	}
 	s = strings.TrimPrefix(s, "$")
 	s = strings.TrimSpace(s)
-	s = strings.ReplaceAll(s, ",", "")
-	s = strings.ReplaceAll(s, "_", "")
 	if s == "" {
 		return 0, fmt.Errorf("invalid money amount %q", raw)
 	}
 	if strings.HasPrefix(s, "-") {
 		return 0, fmt.Errorf("money amount %q cannot be negative", raw)
 	}
-	mult := float64(1)
-	last := s[len(s)-1]
-	switch last {
+	if strings.HasPrefix(s, "+") {
+		return 0, fmt.Errorf("invalid money amount %q", raw)
+	}
+	if strings.ContainsAny(s, "eE") {
+		return 0, fmt.Errorf("scientific notation is not allowed in money amount %q (use k/m/b suffixes like 1m or 20k)", raw)
+	}
+
+	scale := 0
+	switch s[len(s)-1] {
 	case 'k', 'K':
-		mult = 1_000
+		scale = 3
 		s = s[:len(s)-1]
 	case 'm', 'M':
-		mult = 1_000_000
+		scale = 6
 		s = s[:len(s)-1]
 	case 'b', 'B':
-		mult = 1_000_000_000
+		scale = 9
 		s = s[:len(s)-1]
 	}
 	if s == "" {
 		return 0, fmt.Errorf("invalid money amount %q", raw)
 	}
-	if mult == 1 && !strings.ContainsAny(s, ".eE") {
-		v, err := strconv.ParseInt(s, 10, 64)
-		if err != nil || v < 0 {
-			return 0, fmt.Errorf("invalid money amount %q (examples: 20000, 20k, 1.5m, $20,000)", raw)
+
+	// Split integer and optional fractional parts before validating grouping
+	intRaw := s
+	fracPart := ""
+	if dot := strings.IndexByte(s, '.'); dot >= 0 {
+		if strings.IndexByte(s[dot+1:], '.') >= 0 {
+			return 0, fmt.Errorf("invalid money amount %q", raw)
 		}
-		return v, nil
+		intRaw = s[:dot]
+		fracPart = s[dot+1:]
+		if intRaw == "" || fracPart == "" {
+			return 0, fmt.Errorf("invalid money amount %q", raw)
+		}
+		if strings.ContainsAny(fracPart, ",_") {
+			return 0, fmt.Errorf("invalid separator in fractional part of money amount %q", raw)
+		}
 	}
-	f, err := strconv.ParseFloat(s, 64)
-	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 {
+
+	// Reject malformed comma grouping (e.g. "20,0", "1,23", ",000", "1,,000"); commas must be strict 3-digit groups
+	if strings.Contains(intRaw, ",") {
+		if strings.Contains(intRaw, "_") {
+			return 0, fmt.Errorf("cannot mix commas and underscores in money amount %q", raw)
+		}
+		groups := strings.Split(intRaw, ",")
+		if len(groups[0]) < 1 || len(groups[0]) > 3 || !allASCIIDigits(groups[0]) {
+			return 0, fmt.Errorf("invalid comma grouping in money amount %q", raw)
+		}
+		for _, g := range groups[1:] {
+			if len(g) != 3 || !allASCIIDigits(g) {
+				return 0, fmt.Errorf("invalid comma grouping in money amount %q", raw)
+			}
+		}
+		intRaw = strings.ReplaceAll(intRaw, ",", "")
+	} else if strings.Contains(intRaw, "_") {
+		groups := strings.Split(intRaw, "_")
+		for _, g := range groups {
+			if len(g) == 0 || !allASCIIDigits(g) {
+				return 0, fmt.Errorf("invalid underscore grouping in money amount %q", raw)
+			}
+		}
+		intRaw = strings.ReplaceAll(intRaw, "_", "")
+	}
+
+	if !allASCIIDigits(intRaw) || (fracPart != "" && !allASCIIDigits(fracPart)) {
 		return 0, fmt.Errorf("invalid money amount %q (examples: 20000, 20k, 1.5m, $20,000)", raw)
 	}
-	scaled := math.Round(f * mult)
-	if math.IsNaN(scaled) || math.IsInf(scaled, 0) || scaled > float64(math.MaxInt64/2) {
+
+	// Trim trailing zeroes from fractional digits and require an exact whole-dollar result
+	fracTrim := strings.TrimRight(fracPart, "0")
+	if len(fracTrim) > scale {
+		return 0, fmt.Errorf("money amount %q is not a whole dollar amount", raw)
+	}
+
+	// Build exact decimal integer string: intRaw + fracTrim + (scale - len(fracTrim)) zeroes
+	digits := strings.TrimLeft(intRaw, "0")
+	if digits == "" {
+		digits = "0"
+	}
+	if digits == "0" && fracTrim == "" {
+		return 0, nil
+	}
+	fullDigits := digits + fracTrim + strings.Repeat("0", scale-len(fracTrim))
+	fullDigits = strings.TrimLeft(fullDigits, "0")
+	if fullDigits == "" {
+		return 0, nil
+	}
+	v, err := strconv.ParseInt(fullDigits, 10, 64)
+	if err != nil || v < 0 || v > math.MaxInt64/2 {
 		return 0, fmt.Errorf("money amount %q overflows range", raw)
 	}
-	return int64(scaled), nil
+	return v, nil
+}
+
+func allASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // Money stats fallback base indices in Stats block 0x0635cbd9 -> $0x97232209

@@ -67,6 +67,7 @@ type statsEditor struct {
 	ownerStory uint32
 	groups     map[string]*statGroupState
 	index      map[statKey]statLoc
+	origInt    map[statKey]int64 // initial int values before edits (for challenge tracker mirroring)
 	changed    int
 }
 
@@ -85,6 +86,7 @@ func newStatsEditor(c *jsav.Container) (*statsEditor, error) {
 		ownerStory: ownerTable[0],
 		groups:     make(map[string]*statGroupState, len(statGroupTypes)),
 		index:      make(map[statKey]statLoc, 4096),
+		origInt:    make(map[statKey]int64, 64),
 	}
 	for gk, typ := range statGroupTypes {
 		gm, ok := blk[gk].(map[string]any)
@@ -213,7 +215,8 @@ func (e *statsEditor) setInt(base, qual, owner any, val int64) bool {
 	if owner != nil {
 		o = statHash(owner)
 	}
-	loc, ok := e.index[statKey{statHash(base), statHash(qual), o}]
+	k := statKey{statHash(base), statHash(qual), o}
+	loc, ok := e.index[k]
 	if !ok || loc.typ != "int" {
 		return false
 	}
@@ -221,10 +224,31 @@ func (e *statsEditor) setInt(base, qual, owner any, val int64) bool {
 	if gs.intVals[loc.row] == val {
 		return false
 	}
+	if _, seen := e.origInt[k]; !seen {
+		e.origInt[k] = gs.intVals[loc.row]
+	}
 	gs.intVals[loc.row] = val
 	gs.dirty[loc.row] = strconv.FormatInt(val, 10)
 	e.changed++
 	return true
+}
+
+func (e *statsEditor) movedIntStats() map[statKey][2]int64 {
+	if len(e.origInt) == 0 {
+		return nil
+	}
+	out := make(map[statKey][2]int64, len(e.origInt))
+	for k, orig := range e.origInt {
+		loc, ok := e.index[k]
+		if !ok || loc.typ != "int" {
+			continue
+		}
+		cur := e.groups[loc.group].intVals[loc.row]
+		if cur != orig {
+			out[k] = [2]int64{orig, cur}
+		}
+	}
+	return out
 }
 
 func (e *statsEditor) addInt(base, qual, owner any, delta int64) (int64, bool) {
@@ -1814,6 +1838,17 @@ func EditRealCompletion(raw []byte, opts RealCompletionOptions) ([]byte, []strin
 		actions = append(actions, fmt.Sprintf("recomputed 100%% overall completion: %.6f -> %.6f", oldOv, newOv))
 	}
 
+	// X3: Mirror moved integer stats into incomplete challenge trackers in 0x3000010d
+	// (Save Garage 1.49.0 engine/activities2.py:1104-1125 `mirror_trackers`).
+	if moved := st.movedIntStats(); len(moved) > 0 {
+		if chBytes, chChanged, chActs, chErr := mirrorChallengeTrackers(c, moved); chErr != nil {
+			return nil, nil, chErr
+		} else if chChanged {
+			replacements[BlockChallenges] = chBytes
+			actions = append(actions, chActs...)
+		}
+	}
+
 	if stBytes, changed, err := st.writeBlock(c); err != nil {
 		return nil, nil, err
 	} else if changed {
@@ -1831,4 +1866,180 @@ func EditRealCompletion(raw []byte, opts RealCompletionOptions) ([]byte, []strin
 		return raw, actions, nil
 	}
 	return rebuilt, actions, nil
+}
+
+// Case-sensitive RAGE struct field JOAAT keys in Challenges block 0x3000010d
+// (verified against Save Garage 1.49.0 engine/challenges.py:102-105 & real PS5 SARC0006).
+const (
+	keyChallengeSets   = "$0x0d01aa6b" // savedChallengeSets
+	keyChallengeSetID  = "$0xe3232852" // challengeSetId
+	keyChallengeList   = "$0x272d68ad" // savedChallenges
+	keyChallengeParam  = "$0xb7440b46" // pSaveParam
+	keyChallengeID     = "$0xb96168ee" // challengeId
+	keyChallengeDone   = "$0x5b6d61b8" // isComplete
+	keyChallengeScore  = "$0x7f35e4f5" // score
+	keyChallengeSource = "$0x371c022c" // sourceId
+	keyChallengeSub    = "$0xa0f018c6" // saveParams
+	keyChallengeBase   = "$0xf489d8ba" // BaseId
+	keyChallengeItem   = "$0xf50c1b43" // ItemId
+	keyChallengeScope  = "$0x24d122e8" // Scope
+)
+
+func parseChallengeHexField(v any) (uint32, bool) {
+	switch x := v.(type) {
+	case map[string]any:
+		if ds, ok := x["$data"].(string); ok {
+			if h, err := joaat.ParseHash(ds); err == nil {
+				return h, true
+			}
+		}
+	case string:
+		if h, err := joaat.ParseHash(x); err == nil {
+			return h, true
+		}
+	default:
+		if u, ok := asUint32(v); ok {
+			return u, true
+		}
+	}
+	return 0, false
+}
+
+// mirrorChallengeTrackers updates incomplete challenge trackers in Challenges block 0x3000010d
+// whose pSaveParam (or saveParams sub-parameter) references a moved integer stat row
+// {BaseId, ItemId, Scope} and whose current score equals the stat's old value.
+// Matches Save Garage 1.49.0 engine/activities2.py:1104-1125 `mirror_trackers`.
+func mirrorChallengeTrackers(c *jsav.Container, moved map[statKey][2]int64) ([]byte, bool, []string, error) {
+	if len(moved) == 0 {
+		return nil, false, nil, nil
+	}
+	blkBytes, ok := c.BlockBytes(BlockChallenges)
+	if !ok {
+		return nil, false, nil, nil
+	}
+	body, okDec, err := c.DecodeBlock(BlockChallenges)
+	if err != nil || !okDec || body == nil {
+		return nil, false, nil, nil
+	}
+	ent, err := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockChallenges))
+	if err != nil {
+		return nil, false, nil, nil
+	}
+
+	kSets := keyChallengeSets
+	kSetID := keyChallengeSetID
+	kList := keyChallengeList
+	kParam := keyChallengeParam
+	kID := keyChallengeID
+	kDone := keyChallengeDone
+	kScore := keyChallengeScore
+	kSrc := keyChallengeSource
+	kSub := keyChallengeSub
+	kBase := keyChallengeBase
+	kItem := keyChallengeItem
+	kScope := keyChallengeScope
+
+	sets, ok := body[kSets].([]any)
+	if !ok || len(sets) == 0 {
+		return nil, false, nil, nil
+	}
+
+	type scorePatch struct {
+		relPath string
+		chalID  uint32
+		setID   uint32
+		oldVal  int64
+		newVal  int64
+	}
+	var patches []scorePatch
+
+	var walkParam func(node any, relPath string, chalID, setID uint32)
+	walkParam = func(node any, relPath string, chalID, setID uint32) {
+		m, ok := node.(map[string]any)
+		if !ok {
+			return
+		}
+		if subs, okS := m[kSub].([]any); okS {
+			for j, sub := range subs {
+				walkParam(sub, fmt.Sprintf("%s.%s.%d", relPath, kSub, j), chalID, setID)
+			}
+		}
+		scoreVal, hasScore := m[kScore]
+		srcMap, hasSrc := m[kSrc].(map[string]any)
+		if !hasScore || !hasSrc {
+			return
+		}
+		// Skip bool sub-conditions and non-integer float scores (matches Save Garage)
+		if _, isBool := scoreVal.(bool); isBool {
+			return
+		}
+		baseH, okB := parseChallengeHexField(srcMap[kBase])
+		itemH, okI := parseChallengeHexField(srcMap[kItem])
+		scopeH, okO := parseChallengeHexField(srcMap[kScope])
+		if !okB || !okI || !okO {
+			return
+		}
+		delta, okM := moved[statKey{base: baseH, qual: itemH, owner: scopeH}]
+		if !okM {
+			return
+		}
+		patches = append(patches, scorePatch{
+			relPath: relPath + "." + kScore,
+			chalID:  chalID,
+			setID:   setID,
+			oldVal:  delta[0],
+			newVal:  delta[1],
+		})
+	}
+
+	for si, rawSet := range sets {
+		sm, ok := rawSet.(map[string]any)
+		if !ok {
+			continue
+		}
+		setID, _ := parseChallengeHexField(sm[kSetID])
+		chals, ok := sm[kList].([]any)
+		if !ok {
+			continue
+		}
+		for ri, rawRec := range chals {
+			rm, ok := rawRec.(map[string]any)
+			if !ok {
+				continue
+			}
+			if done, okD := rm[kDone].(bool); okD && done {
+				continue
+			}
+			chalID, _ := parseChallengeHexField(rm[kID])
+			walkParam(rm[kParam], fmt.Sprintf("%s.%d.%s.%d.%s", kSets, si, kList, ri, kParam), chalID, setID)
+		}
+	}
+
+	if len(patches) == 0 {
+		return nil, false, nil, nil
+	}
+
+	cur := blkBytes
+	changed := false
+	var actions []string
+	for _, p := range patches {
+		fullPath := jsav.ExpandBlockPath(ent, cur, p.relPath)
+		rawTok, err := jsav.GetJSONPath(cur, fullPath)
+		if err != nil {
+			continue
+		}
+		trimmed := strings.TrimSpace(rawTok)
+		// Require exact integer token equal to the stat's old value
+		if trimmed != strconv.FormatInt(p.oldVal, 10) {
+			continue
+		}
+		next, _, _, err := jsav.EditJSONPath(cur, fullPath, strconv.FormatInt(p.newVal, 10), false)
+		if err != nil {
+			return nil, false, nil, fmt.Errorf("mirror challenge tracker 0x%08x score: %w", p.chalID, err)
+		}
+		cur = next
+		changed = true
+		actions = append(actions, fmt.Sprintf("mirrored challenge tracker 0x%08x (set 0x%08x) score: %d -> %d", p.chalID, p.setID, p.oldVal, p.newVal))
+	}
+	return cur, changed, actions, nil
 }

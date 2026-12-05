@@ -74,8 +74,14 @@ func loadEmbeddedCarTemplates() {
 			specH := binary.LittleEndian.Uint32(blob[16:20])
 			modH := binary.LittleEndian.Uint32(blob[20:24])
 			name := mid
-			if meta, ok := vehicleModelsByHash[modH]; ok && meta.Name != "" {
-				name = meta.Name
+			itemH := uint32(entry.Item)
+			if meta, ok := vehicleModelsByHash[modH]; ok {
+				if meta.Name != "" {
+					name = meta.Name
+				}
+				if meta.ItemHash != 0 {
+					itemH = meta.ItemHash
+				}
 			}
 			kind := entry.Kind
 			if kind == 0 {
@@ -85,7 +91,7 @@ func loadEmbeddedCarTemplates() {
 				ModelID:   mid,
 				Name:      name,
 				ModelHash: modH,
-				ItemHash:  uint32(entry.Item),
+				ItemHash:  itemH,
 				SpecHash:  specH,
 				Kind:      kind,
 				Plate:     strings.TrimSpace(entry.Plate),
@@ -223,6 +229,45 @@ var policeBuffalo6Parts = []uint32{
 	0x04f82ca9, 0x6cd224d5, 0x9d6d6b4c, 0xbbde1e93, 0x9aead1e9,
 }
 
+// policeTempestaChildRows holds the 27 game-made vehiclemod child rows under the
+// Police Tempesta (0x1044926f) in inv[0].$0xfc8f2620 (Save Garage 1.49.0 engine/garagepolice.py:101-131).
+var policeTempestaChildRows = []VehicleChildRowSpec{
+	{ItemHash: 0x37055c7c, SlotHash: 0x23c538be},
+	{ItemHash: 0x2d8f078c, SlotHash: 0x9943c09c},
+	{ItemHash: 0x885c3821, SlotHash: 0xcf21a1b7},
+	{ItemHash: 0x522f96e6, SlotHash: 0xda287229},
+	{ItemHash: 0x2e213e8b, SlotHash: 0x7b80d2d4},
+	{ItemHash: 0xf3907540, SlotHash: 0x91687658},
+	{ItemHash: 0xe7481c10, SlotHash: 0x5e95f3a0},
+	{ItemHash: 0x05f395d2, SlotHash: 0xd193f1bb},
+	{ItemHash: 0x8c474378, SlotHash: 0xf65f2f60},
+	{ItemHash: 0xe3e36685, SlotHash: 0xfa57cb1b},
+	{ItemHash: 0x526d470e, SlotHash: 0x6f54fae9},
+	{ItemHash: 0xe6ea6d2c, SlotHash: 0x629e7636},
+	{ItemHash: 0xdb6bd880, SlotHash: 0x5758e788},
+	{ItemHash: 0x4b1fcfda, SlotHash: 0x1a4ef027},
+	{ItemHash: 0x2052f82b, SlotHash: 0xe990404c},
+	{ItemHash: 0x2650b00f, SlotHash: 0x94e5b446},
+	{ItemHash: 0x3be742c4, SlotHash: 0x9f6c488e},
+	{ItemHash: 0x36167500, SlotHash: 0x302c2bcd},
+	{ItemHash: 0x70818b4c, SlotHash: 0x4b251743},
+	{ItemHash: 0x96690f0b, SlotHash: 0xca95cb0f},
+	{ItemHash: 0x6a145445, SlotHash: 0x9b1c971f},
+	{ItemHash: 0x3b27b6db, SlotHash: 0x1d475b7f},
+	{ItemHash: 0x4ae65476, SlotHash: 0x1373dd63},
+	{ItemHash: 0x99d6475a, SlotHash: 0x46f48b43},
+	{ItemHash: 0x959bcd43, SlotHash: 0x2cae4214},
+	{ItemHash: 0xa6339ed2, SlotHash: 0x4428c120},
+	{ItemHash: 0x4b8259f1, SlotHash: 0x4d149c1b},
+}
+
+func resolveVehicleItemHash(modelHash uint32, fallbackSpecName string) uint32 {
+	if meta, ok := vehicleModelsByHash[modelHash]; ok && meta.ItemHash != 0 {
+		return meta.ItemHash
+	}
+	return joaat.Hash(fallbackSpecName)
+}
+
 // LookupNormalSpecPoliceBuild returns a PS5-tested normal-spec police look build
 // (Save Garage 1.48.0–1.49.0 / Neon Tide method: patrol parts under NORMAL spec/item/config
 // so the car takes fuel and mod-shop tuning). Supported models: Tempesta and '19 Buffalo.
@@ -238,12 +283,14 @@ func LookupNormalSpecPoliceBuild(query, marking string) (StockVehicleInput, bool
 			return StockVehicleInput{}, true, fmt.Errorf("Police Tempesta only has its default Vice Beach patrol livery (--police-marking is only for '19 Buffalo)")
 		}
 		parts := append([]uint32(nil), policeTempestaParts...)
+		children := append([]VehicleChildRowSpec(nil), policeTempestaChildRows...)
 		return StockVehicleInput{
 			ModelHash: 0x1044926f,
-			ItemHash:  0x30262740, // vehiclespec_tempesta_base_spec_item
+			ItemHash:  resolveVehicleItemHash(0x1044926f, "vehiclespec_tempesta_base_spec_item"), // 0x30261540
 			Name:      "Police Tempesta (Normal-Spec Look, PS5-tested)",
 			SpecHash:  joaat.Hash("tempesta_base_spec"),
 			Parts:     parts,
+			ChildRows: children,
 			Plate:     "VCP  911",
 			PS5Sure:   true,
 		}, true, nil
@@ -277,7 +324,7 @@ func LookupNormalSpecPoliceBuild(query, marking string) (StockVehicleInput, bool
 		}
 		return StockVehicleInput{
 			ModelHash: 0x36f2d2cf,
-			ItemHash:  0xa6815353, // vehiclespec_buffalo6_base_spec_item
+			ItemHash:  resolveVehicleItemHash(0x36f2d2cf, "vehiclespec_buffalo6_base_spec_item"), // 0xa6818353
 			Name:      fmt.Sprintf("Police '19 Buffalo (%s, Normal-Spec Look, PS5-tested)", chosen.Name),
 			SpecHash:  joaat.Hash("buffalo6_base_spec"),
 			Parts:     parts,

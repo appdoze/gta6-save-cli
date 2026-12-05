@@ -23,7 +23,7 @@ import (
 	"gta6-save-cli/internal/jsav"
 )
 
-const version = "1.8.0"
+const version = "1.8.1"
 
 func usage(w io.Writer) {
 	fmt.Fprintf(w, `gta6lab v%s — Zero-dependency GTA VI CLI Save Editor (PS5 / Xbox / Victory / Whiplash JSAV & ASAV)
@@ -665,7 +665,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		ze := fs.String("zip-entry", "", "Optional ZIP entry")
 		luciaStr := fs.String("lucia-cash", "", "Set Lucia pocket cash (0..20000; accepts 20k, $20,000, etc.)")
 		jasonStr := fs.String("jason-cash", "", "Set Jason pocket cash (0..20000; accepts 20k, $20,000, etc.)")
-		bankStr := fs.String("bank", "", "Set checking/bank balance (0..999999999; accepts 20k, 1.5m, $20,000, etc.)")
+		bankStr := fs.String("bank", "", "Set checking/bank balance (0..2000000; accepts 20k, 1.5m, $20,000, etc.)")
 		savingsStr := fs.String("savings", "", "Set Family Savings (0..2000000; accepts 2m, $2,000,000, etc.)")
 		houseStashStr := fs.String("house-stash", "", "Set house stash cash box 0xf03af3b9 (0..20000; accepts 20k, etc.)")
 		rainyDayStr := fs.String("rainy-day", "", "Set Jason's Rainy Day Fund 0x809f0363 (0..1000000; accepts 1m, etc.)")

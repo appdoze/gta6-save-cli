@@ -264,6 +264,9 @@ func GiveProperties(raw []byte, query string, allowExperimental bool) ([]byte, [
 	if !ok {
 		return nil, nil, fmt.Errorf("main inventory sub-table $0xfc8f2620 missing")
 	}
+	if err := checkSafeInventoryForGarageEdit(inv); err != nil {
+		return nil, nil, err
+	}
 
 	mGUIDs := extractInt64Data(mainSub["$0xb4bfeab1"])
 	mItems := extractUint32Data(mainSub["$0xbe8e255c"])

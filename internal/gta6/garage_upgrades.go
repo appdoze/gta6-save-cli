@@ -372,6 +372,9 @@ func UpgradeGarageVehicles(raw []byte, target string, upgradeNames []string) ([]
 	if !ok {
 		return nil, nil, fmt.Errorf("main inventory sub-table $0xfc8f2620 missing")
 	}
+	if err := checkSafeInventoryForGarageEdit(inv); err != nil {
+		return nil, nil, err
+	}
 
 	vItems := extractUint32Data(vsub["$0xbe8e255c"])
 	vUIDs := extractInt64Data(vsub["$0xb4bfeab1"])
@@ -570,7 +573,7 @@ func UpgradeGarageVehicles(raw []byte, target string, upgradeNames []string) ([]
 		var installedLabels []string
 
 		for _, sp := range specs {
-			slotHash := joaat.Hash(fmt.Sprintf("slotid_vmod_%s_base_%s", modelCode, sp.SlotSuffix))
+			slotHash := vehicleUpgradeSlotHash(modelCode, sp)
 			hasRow := false
 			slotBusy := false
 			for _, k := range kids {
@@ -680,4 +683,34 @@ func UpgradeGarageVehicles(raw []byte, target string, upgradeNames []string) ([]
 		return nil, nil, err
 	}
 	return rebuilt, actions, nil
+}
+
+// vehicleUpgradeSlotHash returns the inventory slot hash for a car upgrade,
+// applying verified per-model exceptions (Emerus nitrous slot 0x493f91ad; Astra XO / Save Garage).
+func vehicleUpgradeSlotHash(modelCode string, sp GarageUpgradeSpec) uint32 {
+	if strings.EqualFold(modelCode, "emerus") && sp.Key == "nitrous" {
+		return 0x493f91ad
+	}
+	return joaat.Hash(fmt.Sprintf("slotid_vmod_%s_base_%s", strings.ToLower(modelCode), sp.SlotSuffix))
+}
+
+// checkSafeInventoryForGarageEdit refuses garage upgrades and property grants on
+// saves whose garage exceeds the 40-vehicle phone delivery cap or whose inventory
+// tables have structural damage (column mismatch, broken parents, bad index, or duplicate rows).
+func checkSafeInventoryForGarageEdit(inv map[string]any) error {
+	if containers, ok := inv["$0x789bdd41"].([]any); ok && len(containers) > 0 {
+		if inv0, ok0 := containers[0].(map[string]any); ok0 {
+			if vsub, okV := inv0["$0x6ebbccb1"].(map[string]any); okV {
+				if n := len(extractUint32Data(vsub["$0xbe8e255c"])); n > MaxGaragePhone {
+					return fmt.Errorf("refusing garage edit: garage has %d vehicles (>%d phone delivery cap; remove excess cars first with 'gta6lab garage --remove ...')", n, MaxGaragePhone)
+				}
+			}
+		}
+	}
+	for _, iss := range checkInventoryTableIntegrity(inv) {
+		if iss.Severity == "error" {
+			return fmt.Errorf("refusing garage edit: damaged inventory detected (%s: %s); run 'gta6lab doctor --repair all --apply' first", iss.ID, iss.Message)
+		}
+	}
+	return nil
 }

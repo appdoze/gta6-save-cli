@@ -11,16 +11,25 @@ import (
 	"gta6-save-cli/internal/jsav"
 )
 
+// VehicleChildRowSpec describes one child mod row to append to inv[0].$0xfc8f2620
+// parented to the newly added vehicle's GUID (e.g. Police Tempesta's 27 mod rows).
+type VehicleChildRowSpec struct {
+	ItemHash uint32
+	SlotHash uint32
+	Equipped bool
+}
+
 // StockVehicleInput carries catalog build metadata for adding a stock vehicle to the garage.
 type StockVehicleInput struct {
 	ModelHash     uint32
 	ItemHash      uint32 // inventory item hash ($0xbe8e255c); defaults to ModelHash if zero
 	Name          string
 	SpecHash      uint32
-	Parts         []uint32 // stock customisation part hashes for block 0x7e56d644 record (required unless RawRecordBlob is set; G2)
-	RawRecordBlob []byte   // optional real game-written binary record (Starocean101 car_templates.json)
-	RecordKind    int64    // optional $0x68c27e33 kind (defaults to 1)
-	Plate         string   // optional 8-byte plate (defaults to "GTA  LAB")
+	Parts         []uint32              // stock customisation part hashes for block 0x7e56d644 record (required unless RawRecordBlob is set; G2)
+	RawRecordBlob []byte                // optional real game-written binary record (Starocean101 car_templates.json)
+	ChildRows     []VehicleChildRowSpec // optional game-made child rows under the vehicle in inv[0].$0xfc8f2620
+	RecordKind    int64                 // optional $0x68c27e33 kind (defaults to 1)
+	Plate         string                // optional 8-byte plate (defaults to "GTA  LAB")
 	Aircraft      bool
 	PS5Sure       bool
 }
@@ -447,6 +456,39 @@ func AddStockVehicle(raw []byte, spec StockVehicleInput, allowAircraft, allowUnc
 	if err != nil {
 		return nil, "", err
 	}
+	// X2: Append game-made child mod rows (e.g. Police Tempesta's 27 rows) to inv[0].$0xfc8f2620
+	// parented to newUID, registering newUID in $0xd558e4da and each row in $0xabb1e011.
+	if len(spec.ChildRows) > 0 {
+		decInv, dErr := decodeInventoryBlockMap(cur)
+		if dErr != nil || decInv == nil {
+			return nil, "", fmt.Errorf("re-decode inventory block for vehicle child rows: %w", dErr)
+		}
+		decContainers, _ := decInv["$0x789bdd41"].([]any)
+		if len(decContainers) == 0 {
+			return nil, "", fmt.Errorf("re-decoded inventory missing primary container")
+		}
+		decInv0, ok0 := decContainers[0].(map[string]any)
+		if !ok0 {
+			return nil, "", fmt.Errorf("re-decoded primary inventory malformed")
+		}
+		usedChildUIDs := collectAllInventoryUIDs(decInv)
+		guids := allocInv0GUIDBlock(decInv, usedChildUIDs, len(spec.ChildRows))
+		childSpecs := make([]inv0MainRowSpec, len(spec.ChildRows))
+		for i, cr := range spec.ChildRows {
+			childSpecs[i] = inv0MainRowSpec{
+				GUID:       guids[i],
+				ParentGUID: newUID,
+				ItemHash:   cr.ItemHash,
+				SlotHash:   cr.SlotHash,
+				Qty:        1,
+				Equipped:   cr.Equipped,
+			}
+		}
+		cur, err = appendInv0MainRows(ent, cur, decInv0, childSpecs)
+		if err != nil {
+			return nil, "", fmt.Errorf("append %d vehicle child row(s): %w", len(childSpecs), err)
+		}
+	}
 	replacements := map[uint32][]byte{
 		BlockInventory:   cur,
 		BlockVehPayloads: newPBytes,
@@ -458,7 +500,11 @@ func AddStockVehicle(raw []byte, spec StockVehicleInput, allowAircraft, allowUnc
 	if err != nil {
 		return nil, "", err
 	}
-	msg := fmt.Sprintf("added vehicle %s (item 0x%08x, record 0x%08x, CRC32 0x%08x) at garage index %d (uid=%d, slot=0x%08x)", spec.Name, itemH, freshPID, crc, len(models), newUID, slotHash)
+	childNote := ""
+	if len(spec.ChildRows) > 0 {
+		childNote = fmt.Sprintf(", +%d mod rows", len(spec.ChildRows))
+	}
+	msg := fmt.Sprintf("added vehicle %s (item 0x%08x, record 0x%08x, CRC32 0x%08x%s) at garage index %d (uid=%d, slot=0x%08x)", spec.Name, itemH, freshPID, crc, childNote, len(models), newUID, slotHash)
 	return rebuilt, msg, nil
 }
 
