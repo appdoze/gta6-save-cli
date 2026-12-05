@@ -840,6 +840,119 @@ func TestZ1_DamagedInventoryRefusedAcrossAllGarageCommands(t *testing.T) {
 	if _, _, err := UntagVehicles(raw, "all", true); err == nil || !strings.Contains(err.Error(), "damaged inventory") {
 		t.Fatalf("Z1 regression: UntagVehicles must refuse damaged inventory, got %v", err)
 	}
+	if _, _, err := RemoveVehicles(raw, []int{0}); err == nil || !strings.Contains(err.Error(), "damaged inventory") {
+		t.Fatalf("Z2 regression: RemoveVehicles must refuse damaged inventory, got %v", err)
+	}
+	if _, _, err := SetVehiclePlate(raw, 0, "GTA  LAB"); err == nil || !strings.Contains(err.Error(), "damaged inventory") {
+		t.Fatalf("Z2 regression: SetVehiclePlate must refuse damaged inventory, got %v", err)
+	}
+}
+
+func TestZ2_Over40AllowsNonRowAddingEdits(t *testing.T) {
+	// 41-car clean inventory: row-adding edits (--upgrade-idx, --give-property, --add-car) MUST refuse,
+	// while non-row-adding edits (--untag, --plate, --remove) MUST be allowed (Save Garage parity).
+	tempSpec, _, _ := LookupNormalSpecPoliceBuild("tempesta", "")
+	blobZero, crcZero, err := buildStockVehicleBlob(tempSpec.SpecHash, tempSpec.ModelHash, 0x11111111, tempSpec.Parts[:4], "OLD  PLT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blobZero[24] = 0
+	blobZero[25] = 0
+	crcZero = crc32.ChecksumIEEE(blobZero)
+
+	toInts := func(b []byte) string {
+		xs := make([]int64, len(b))
+		for i, v := range b {
+			xs[i] = int64(v)
+		}
+		return formatInt64ArrayJSON(xs)
+	}
+
+	nCars := 41
+	vUIDs := make([]int64, nCars)
+	vP := make([]int64, nCars)
+	vItems := make([]uint32, nCars)
+	vSlots := make([]uint32, nCars)
+	vQty := make([]int64, nCars)
+	vEq := make([]bool, nCars)
+	vKeys := make([]int64, nCars)
+	vBits := make([]int64, nCars)
+	idxArr := []int64{1} // row 0 of main table
+	for i := 0; i < nCars; i++ {
+		vUIDs[i] = int64(200000 + i)
+		vP[i] = 0
+		vItems[i] = tempSpec.ItemHash
+		vSlots[i] = joaat.Hash(fmt.Sprintf("slotid_vehicle_%d", i))
+		vQty[i] = 1
+		vBits[i] = 32
+		if i == 0 {
+			vKeys[i] = 0x11111111
+			vBits[i] = 48 // editor-added tagged car
+		}
+		idxArr = append(idxArr, (int64(i)<<4)|2)
+	}
+	invJSON := fmt.Sprintf(`{"$0x3f438985":{"$0xd3f59a5e":{"$0x789bdd41":[{
+		"$0xd558e4da":{"$content":"int64_array","$data":[100001]},
+		"$0xabb1e011":{"$content":"uint_array","$data":%s},
+		"$0xfc8f2620":{
+			"$0xb4bfeab1":{"$content":"int64_array","$data":[100001]},
+			"$0xc5730137":{"$content":"uint_array","$data":[0]},
+			"$0xbe8e255c":{"$content":"uint_array","$data":[%d]},
+			"$0x12ae4287":{"$content":"uint_array","$data":[%d]},
+			"$0xe3fead7a":{"$content":"int_array","$data":[1]},
+			"$0x63b44f39":[false]
+		},
+		"$0x6ebbccb1":{
+			"$0xb4bfeab1":{"$content":"int64_array","$data":%s},
+			"$0xc5730137":{"$content":"uint_array","$data":%s},
+			"$0xbe8e255c":{"$content":"uint_array","$data":%s},
+			"$0x12ae4287":{"$content":"uint_array","$data":%s},
+			"$0xe3fead7a":{"$content":"int_array","$data":%s},
+			"$0x63b44f39":%s,
+			"$0xd65b1f97":{"$content":"int_array","$data":%s},
+			"$0x28ce0fff":{"$content":"int_array","$data":%s}
+		}
+	}]}}}`,
+		formatInt64ArrayJSON(idxArr),
+		joaat.Hash("garage_02"), joaat.Hash("slotid_garage"),
+		formatInt64ArrayJSON(vUIDs), formatInt64ArrayJSON(vP), formatUint32ArrayJSON(vItems),
+		formatUint32ArrayJSON(vSlots), formatInt64ArrayJSON(vQty), formatBoolArrayJSON(vEq),
+		formatInt64ArrayJSON(vKeys), formatInt64ArrayJSON(vBits),
+	)
+	payloadJSON := fmt.Sprintf(`{"$0x3f438985":{"$0x7e56d644":{"$0x74b31be3":[
+		{"$0x1b60404d":%d,"$0x68c27e33":1,"$0x5405a4f4":%d,"$0x08ccb621":{"$content":"char_array","$data":%s}}
+	]}}}`, 0x11111111, crcZero, toInts(blobZero))
+
+	raw := makeSyntheticJSAV(t, map[uint32]string{
+		BlockInventory:   invJSON,
+		BlockVehPayloads: payloadJSON,
+	})
+
+	// Row-adding edits MUST still refuse >40
+	if _, _, err := AddStockVehicle(raw, tempSpec, false, false); err == nil || !strings.Contains(err.Error(), "41 vehicles") {
+		t.Fatalf("expected AddStockVehicle to refuse >40 cars, got %v", err)
+	}
+	if _, _, err := UpgradeGarageVehicles(raw, "0", []string{"all"}); err == nil || !strings.Contains(err.Error(), "41 vehicles") {
+		t.Fatalf("expected UpgradeGarageVehicles to refuse >40 cars, got %v", err)
+	}
+
+	// Non-row-adding edits MUST succeed on 41-car clean save
+	untagged, acts, err := UntagVehicles(raw, "all", true)
+	if err != nil || len(acts) != 1 {
+		t.Fatalf("Z2 regression: UntagVehicles must succeed on clean 41-car save, err=%v acts=%v", err, acts)
+	}
+	plated, pMsg, err := SetVehiclePlate(untagged, 0, "NEW  PLT")
+	if err != nil || !strings.Contains(pMsg, "NEW  PLT") {
+		t.Fatalf("Z2 regression: SetVehiclePlate must succeed on clean 41-car save, err=%v msg=%q", err, pMsg)
+	}
+	removed, rActs, err := RemoveVehicles(plated, []int{40})
+	if err != nil || len(rActs) == 0 {
+		t.Fatalf("Z2 regression: RemoveVehicles must succeed on clean 41-car save, err=%v acts=%v", err, rActs)
+	}
+	list, err := ListGarage(removed)
+	if err != nil || len(list) != 40 {
+		t.Fatalf("expected 40 vehicles after removal, got %d (err=%v)", len(list), err)
+	}
 }
 
 func TestUntagVehicles_Experimental(t *testing.T) {

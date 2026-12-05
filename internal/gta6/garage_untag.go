@@ -18,7 +18,7 @@ const (
 // UntagVehicles clears the inferred red-tag bit (0x10) in inv[0].$0x6ebbccb1.$0x28ce0fff
 // on editor-added garage cars matching Save Garage 1.49.0's `untag` rules
 // (engine/garage.py:1668-1751, EXPERIMENTAL — not PS5-tested yet):
-//   - Refuses on >40-car garages or damaged inventories (Z1).
+//   - Refuses on damaged inventories (Z2: allows >40-car garages because untag adds no rows).
 //   - Requires allowExperimental=true.
 //   - Only clears 0x10 on non-edition, parked garage cars that have a 0x7e56d644 record AND
 //     exhibit an editor-added shape (either a slotid_registration child row under the car, or
@@ -41,7 +41,7 @@ func UntagVehicles(raw []byte, selector string, allowExperimental bool) ([]byte,
 	if err != nil || !ok || inv == nil {
 		return nil, nil, fmt.Errorf("inventory block 0xd3f59a5e missing")
 	}
-	if err := checkSafeInventoryForGarageEdit(inv); err != nil {
+	if err := checkInventoryNotDamaged(inv); err != nil {
 		return nil, nil, err
 	}
 	containers, _ := inv["$0x789bdd41"].([]any)

@@ -694,9 +694,25 @@ func vehicleUpgradeSlotHash(modelCode string, sp GarageUpgradeSpec) uint32 {
 	return joaat.Hash(fmt.Sprintf("slotid_vmod_%s_base_%s", strings.ToLower(modelCode), sp.SlotSuffix))
 }
 
-// checkSafeInventoryForGarageEdit refuses garage upgrades and property grants on
+// checkInventoryNotDamaged refuses any garage edit (including --remove, --untag,
+// and --plate) on saves whose inventory tables have structural damage (column
+// mismatch, broken parents, bad index, or duplicate rows). Unlike
+// checkSafeInventoryForGarageEdit, it does NOT apply the >40-vehicle cap, because
+// non-row-adding edits (--remove, --untag, --plate) are safe on >40-car garages
+// (and --remove is how a user gets back under 40 cars).
+func checkInventoryNotDamaged(inv map[string]any) error {
+	for _, iss := range checkInventoryTableIntegrity(inv) {
+		if iss.Severity == "error" {
+			return fmt.Errorf("refusing garage edit: damaged inventory detected (%s: %s); run 'gta6lab doctor --repair all --apply' first", iss.ID, iss.Message)
+		}
+	}
+	return nil
+}
+
+// checkSafeInventoryForGarageEdit refuses row-adding garage edits (--add-car,
+// --add-big, --import-car, --keep-stolen, --upgrade-idx, --give-property) on
 // saves whose garage exceeds the 40-vehicle phone delivery cap or whose inventory
-// tables have structural damage (column mismatch, broken parents, bad index, or duplicate rows).
+// tables have structural damage.
 func checkSafeInventoryForGarageEdit(inv map[string]any) error {
 	if containers, ok := inv["$0x789bdd41"].([]any); ok && len(containers) > 0 {
 		if inv0, ok0 := containers[0].(map[string]any); ok0 {
@@ -707,10 +723,5 @@ func checkSafeInventoryForGarageEdit(inv map[string]any) error {
 			}
 		}
 	}
-	for _, iss := range checkInventoryTableIntegrity(inv) {
-		if iss.Severity == "error" {
-			return fmt.Errorf("refusing garage edit: damaged inventory detected (%s: %s); run 'gta6lab doctor --repair all --apply' first", iss.ID, iss.Message)
-		}
-	}
-	return nil
+	return checkInventoryNotDamaged(inv)
 }

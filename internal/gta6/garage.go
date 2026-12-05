@@ -134,6 +134,9 @@ func SetVehiclePlate(raw []byte, vehIdx int, plateText string) ([]byte, string, 
 	if err != nil || !ok {
 		return nil, "", fmt.Errorf("inventory block 0xd3f59a5e missing")
 	}
+	if err := checkInventoryNotDamaged(inv); err != nil {
+		return nil, "", err
+	}
 	containers, _ := inv["$0x789bdd41"].([]any)
 	if len(containers) == 0 {
 		return nil, "", fmt.Errorf("primary inventory missing")
@@ -242,6 +245,9 @@ func RemoveVehicles(raw []byte, indices []int) ([]byte, []string, error) {
 	inv, ok, err := c.DecodeBlock(BlockInventory)
 	if err != nil || !ok {
 		return nil, nil, fmt.Errorf("inventory block 0xd3f59a5e missing")
+	}
+	if err := checkInventoryNotDamaged(inv); err != nil {
+		return nil, nil, err
 	}
 	containers, _ := inv["$0x789bdd41"].([]any)
 	if len(containers) == 0 {
