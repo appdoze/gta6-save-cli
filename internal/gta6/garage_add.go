@@ -279,6 +279,9 @@ func AddStockVehicle(raw []byte, spec StockVehicleInput, allowAircraft, allowUnc
 	if err != nil || !ok {
 		return nil, "", fmt.Errorf("inventory block 0xd3f59a5e missing")
 	}
+	if err := checkSafeInventoryForGarageEdit(inv); err != nil {
+		return nil, "", err
+	}
 	containers, _ := inv["$0x789bdd41"].([]any)
 	if len(containers) == 0 {
 		return nil, "", fmt.Errorf("primary inventory missing")
@@ -529,6 +532,9 @@ func ImportVehicleDonor(raw []byte, donor *VehicleDonor, allowAircraft bool) ([]
 	inv, ok, err := c.DecodeBlock(BlockInventory)
 	if err != nil || !ok {
 		return nil, "", fmt.Errorf("inventory block 0xd3f59a5e missing")
+	}
+	if err := checkSafeInventoryForGarageEdit(inv); err != nil {
+		return nil, "", err
 	}
 	containers, _ := inv["$0x789bdd41"].([]any)
 	if len(containers) == 0 {

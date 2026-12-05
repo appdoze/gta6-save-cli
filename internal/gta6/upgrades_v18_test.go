@@ -792,3 +792,145 @@ func TestX4_EmerusNitrousSlotAndOver40Guard(t *testing.T) {
 		t.Fatalf("X4 regression: expected >40 garage refusal in GiveProperties, got %v", err)
 	}
 }
+
+func TestZ1_DamagedInventoryRefusedAcrossAllGarageCommands(t *testing.T) {
+	// Damaged inventory: parent UID 999999 does not exist in own inventory
+	damagedInv := fmt.Sprintf(`{"$0x3f438985":{"$0xd3f59a5e":{"$0x789bdd41":[{
+		"$0xd558e4da":{"$content":"int64_array","$data":[999999]},
+		"$0xabb1e011":{"$content":"uint_array","$data":[1]},
+		"$0xfc8f2620":{
+			"$0xb4bfeab1":{"$content":"int64_array","$data":[100001]},
+			"$0xc5730137":{"$content":"uint_array","$data":[0]},
+			"$0xbe8e255c":{"$content":"uint_array","$data":[%d]},
+			"$0x12ae4287":{"$content":"uint_array","$data":[%d]},
+			"$0xe3fead7a":{"$content":"int_array","$data":[1]},
+			"$0x63b44f39":[false]
+		},
+		"$0x6ebbccb1":{
+			"$0xb4bfeab1":{"$content":"int64_array","$data":[]},
+			"$0xc5730137":{"$content":"uint_array","$data":[]},
+			"$0xbe8e255c":{"$content":"uint_array","$data":[]},
+			"$0x12ae4287":{"$content":"uint_array","$data":[]},
+			"$0xe3fead7a":{"$content":"int_array","$data":[]},
+			"$0x63b44f39":[],
+			"$0xd65b1f97":{"$content":"int_array","$data":[]},
+			"$0x28ce0fff":{"$content":"int_array","$data":[]}
+		}
+	}]}}}`, joaat.Hash("garage_02"), joaat.Hash("slotid_garage"))
+
+	raw := makeSyntheticJSAV(t, map[uint32]string{
+		BlockInventory:   damagedInv,
+		BlockVehPayloads: `{"$0x3f438985":{"$0x7e56d644":{"$0x74b31be3":[]}}}`,
+	})
+	tempSpec, _, _ := LookupNormalSpecPoliceBuild("tempesta", "")
+	if _, _, err := AddStockVehicle(raw, tempSpec, false, false); err == nil || !strings.Contains(err.Error(), "damaged inventory") {
+		t.Fatalf("Z1 regression: AddStockVehicle must refuse damaged inventory, got %v", err)
+	}
+	donor := &VehicleDonor{
+		ModelHash: "0x30261540",
+		Name:      "Tempesta",
+		RowFields: map[string]any{"$0xbe8e255c": int64(0x30261540)},
+	}
+	if _, _, err := ImportVehicleDonor(raw, donor, false); err == nil || !strings.Contains(err.Error(), "damaged inventory") {
+		t.Fatalf("Z1 regression: ImportVehicleDonor must refuse damaged inventory, got %v", err)
+	}
+	if _, _, err := KeepStolenVehicles(raw, "all", true); err == nil || !strings.Contains(err.Error(), "damaged inventory") {
+		t.Fatalf("Z1 regression: KeepStolenVehicles must refuse damaged inventory, got %v", err)
+	}
+	if _, _, err := UntagVehicles(raw, "all", true); err == nil || !strings.Contains(err.Error(), "damaged inventory") {
+		t.Fatalf("Z1 regression: UntagVehicles must refuse damaged inventory, got %v", err)
+	}
+}
+
+func TestUntagVehicles_Experimental(t *testing.T) {
+	// Car 0: editor-added parked car with TAG_BIT (0x30 = 0x20|0x10) and record bytes 24..25 == 0 -> eligible
+	// Car 1: game-marked parked car with TAG_BIT (0x30) and nonzero record bytes 24..25 -> protected ("game")
+	tempSpec, _, _ := LookupNormalSpecPoliceBuild("tempesta", "")
+	blobZero, crcZero, err := buildStockVehicleBlob(tempSpec.SpecHash, tempSpec.ModelHash, 0x11111111, tempSpec.Parts[:4], "GTA  LAB")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blobZero[24] = 0
+	blobZero[25] = 0
+	crcZero = crc32.ChecksumIEEE(blobZero)
+
+	blobGame, crcGame, err := buildStockVehicleBlob(tempSpec.SpecHash, tempSpec.ModelHash, 0x22222222, tempSpec.Parts[:4], "GAME CAR")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	toInts := func(b []byte) string {
+		xs := make([]int64, len(b))
+		for i, v := range b {
+			xs[i] = int64(v)
+		}
+		return formatInt64ArrayJSON(xs)
+	}
+
+	invJSON := fmt.Sprintf(`{"$0x3f438985":{"$0xd3f59a5e":{"$0x789bdd41":[{
+		"$0xd558e4da":{"$content":"int64_array","$data":[100001]},
+		"$0xabb1e011":{"$content":"uint_array","$data":[1,2,18]},
+		"$0xfc8f2620":{
+			"$0xb4bfeab1":{"$content":"int64_array","$data":[100001]},
+			"$0xc5730137":{"$content":"uint_array","$data":[0]},
+			"$0xbe8e255c":{"$content":"uint_array","$data":[%d]},
+			"$0x12ae4287":{"$content":"uint_array","$data":[%d]},
+			"$0xe3fead7a":{"$content":"int_array","$data":[1]},
+			"$0x63b44f39":[false]
+		},
+		"$0x6ebbccb1":{
+			"$0xb4bfeab1":{"$content":"int64_array","$data":[100002,100003]},
+			"$0xc5730137":{"$content":"uint_array","$data":[0,0]},
+			"$0xbe8e255c":{"$content":"uint_array","$data":[%d,%d]},
+			"$0x12ae4287":{"$content":"uint_array","$data":[%d,%d]},
+			"$0xe3fead7a":{"$content":"int_array","$data":[1,1]},
+			"$0x63b44f39":[false,false],
+			"$0xd65b1f97":{"$content":"int_array","$data":[%d,%d]},
+			"$0x28ce0fff":{"$content":"int_array","$data":[48,48]}
+		}
+	}]}}}`,
+		joaat.Hash("garage_02"), joaat.Hash("slotid_garage"),
+		tempSpec.ItemHash, tempSpec.ItemHash,
+		joaat.Hash("slotid_vehicle_0"), joaat.Hash("slotid_vehicle_1"),
+		0x11111111, 0x22222222,
+	)
+	payloadJSON := fmt.Sprintf(`{"$0x3f438985":{"$0x7e56d644":{"$0x74b31be3":[
+		{"$0x1b60404d":%d,"$0x68c27e33":1,"$0x5405a4f4":%d,"$0x08ccb621":{"$content":"char_array","$data":%s}},
+		{"$0x1b60404d":%d,"$0x68c27e33":1,"$0x5405a4f4":%d,"$0x08ccb621":{"$content":"char_array","$data":%s}}
+	]}}}`,
+		0x11111111, crcZero, toInts(blobZero),
+		0x22222222, crcGame, toInts(blobGame),
+	)
+	raw := makeSyntheticJSAV(t, map[uint32]string{
+		BlockInventory:   invJSON,
+		BlockVehPayloads: payloadJSON,
+	})
+
+	// Must require allowExperimental=true
+	if _, _, err := UntagVehicles(raw, "all", false); err == nil {
+		t.Fatalf("expected UntagVehicles to require --allow-experimental")
+	}
+	// Targeting game-marked car #1 directly must refuse
+	if _, _, err := UntagVehicles(raw, "1", true); err == nil || !strings.Contains(err.Error(), "game") {
+		t.Fatalf("expected refusal when untagging game-marked car #1, got %v", err)
+	}
+	// Untag all clears ONLY car #0 (48 -> 32) and preserves car #1 (48)
+	out, acts, err := UntagVehicles(raw, "all", true)
+	if err != nil {
+		t.Fatalf("UntagVehicles(all) failed: %v", err)
+	}
+	if len(acts) != 1 || !strings.Contains(acts[0], "48 -> 32") {
+		t.Fatalf("unexpected untag actions: %v", acts)
+	}
+	c, _ := jsav.Parse(out)
+	inv, _, _ := c.DecodeBlock(BlockInventory)
+	bits := extractInt64Data(inv["$0x789bdd41"].([]any)[0].(map[string]any)["$0x6ebbccb1"].(map[string]any)["$0x28ce0fff"])
+	if len(bits) != 2 || bits[0] != 32 || bits[1] != 48 {
+		t.Fatalf("expected VehicleBitSets [32, 48], got %v", bits)
+	}
+	// Idempotent second call
+	out2, _, err := UntagVehicles(out, "all", true)
+	if err != nil || !bytes.Equal(out, out2) {
+		t.Fatalf("expected idempotent UntagVehicles no-op")
+	}
+}

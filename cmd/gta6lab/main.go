@@ -23,7 +23,7 @@ import (
 	"gta6-save-cli/internal/jsav"
 )
 
-const version = "1.8.1"
+const version = "1.8.2"
 
 func usage(w io.Writer) {
 	fmt.Fprintf(w, `gta6lab v%s — Zero-dependency GTA VI CLI Save Editor (PS5 / Xbox / Victory / Whiplash JSAV & ASAV)
@@ -57,7 +57,7 @@ Commands:
     gta6lab wardrobe    --file <save|zip> [--zip-entry <entry>] [--reset-vest] [--strip-outfit-hiders] [--unlock-state15] [--apply]
 
   Phase 4 — Garage, Properties, Vehicles & Donor Transplant:
-    gta6lab garage      --file <save|zip> [--zip-entry <entry>] [--list | --list-properties | --give-property <name|hash|all-garages> [--allow-experimental] | --upgrade-idx <N|all> [--upgrades turbo,transmission,nitrous] | --list-stolen | --keep-stolen all|idx|0x...|name (experimental) | --add-big rhino|brigade|marshall|all | --add-car <name|hash> [--police [--police-marking <dept>]] [--allow-aircraft] [--allow-experimental] | --import-car <car.json> | --set-plate-idx N --plate "AAA  BBB" | --remove N,M | --remove-aircraft | --unlock-tracker-removal | --strip-trackers (experimental) | --export-idx N --out car.json] [--apply]
+    gta6lab garage      --file <save|zip> [--zip-entry <entry>] [--list | --list-properties | --give-property <name|hash|all-garages> [--allow-experimental] | --upgrade-idx <N|all> [--upgrades turbo,transmission,nitrous] | --list-stolen | --keep-stolen all|idx|0x...|name (experimental) | --untag all|idx|0x... (experimental) | --add-big rhino|brigade|marshall|all | --add-car <name|hash> [--police [--police-marking <dept>]] [--allow-aircraft] [--allow-experimental] | --import-car <car.json> | --set-plate-idx N --plate "AAA  BBB" | --remove N,M | --remove-aircraft | --unlock-tracker-removal | --strip-trackers (experimental) | --export-idx N --out car.json] [--apply]
     gta6lab transplant  --from <donor> [--from-zip-entry <e>] --to <target> [--to-zip-entry <e>] --subsystems fog,challenges,tools,looks,clock,relationship [--apply]
 
   Phase 5 — Presets (100%% & Modded), Real 100%% Completion, Recipes & Layer-2 ASAV:
@@ -1086,6 +1086,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		upgradesList := fs.String("upgrades", "turbo,transmission,nitrous", "Comma-separated upgrades for --upgrade-idx: turbo, transmission, nitrous (or all)")
 		listStolen := fs.Bool("list-stolen", false, "List unlisted stolen street vehicles found in block 0x7e56d644 with Keep-it eligibility")
 		keepStolen := fs.String("keep-stolen", "", "[EXPERIMENTAL — Neon Tide v0.6.14 trial] Convert stolen street car(s) into owned garage cars (all, index, 0x record ID, or name; strips trackers, keeps fuel/damage/plate, converts stolen police cars to normal spec keeping police parts)")
+		untagSel := fs.String("untag", "", "[EXPERIMENTAL — Save Garage 1.49.0, not PS5-tested; requires --allow-experimental] Clear inferred red-tag bit 0x10 on editor-added parked garage car(s) (all, index, or 0x record ID)")
 		addCar := fs.String("add-car", "", "Add a vehicle by name, model, or 0x hash (105 offline Starocean101 game templates, PS5-tested normal-spec Police Tempesta/'19 Buffalo, built-in big vehicles, or synced catalog)")
 		policeLook := fs.Bool("police", false, "Use PS5-tested normal-spec police look (Tempesta or '19 Buffalo; takes fuel & mod-shop tuning)")
 		policeMarking := fs.String("police-marking", "", "Department livery for Police '19 Buffalo (0..8 or name, e.g. 'Leonida Highway Patrol', 'Vice City', 'Capri', 'Vice-Dale', 'Waning Sands', 'Belville')")
@@ -1151,6 +1152,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		if *keepStolen != "" {
 			next, acts, err := gta6.KeepStolenVehicles(raw, *keepStolen, *allowExp)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			return finishMutation(t, raw, next, acts, *apply, stdout, stderr)
+		}
+		if *untagSel != "" {
+			next, acts, err := gta6.UntagVehicles(raw, *untagSel, *allowExp)
 			if err != nil {
 				fmt.Fprintln(stderr, "error:", err)
 				return 1

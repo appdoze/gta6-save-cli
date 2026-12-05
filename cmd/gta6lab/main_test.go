@@ -143,11 +143,11 @@ func TestG13_BadValuesAndNoOpNeverReportAppliedOrBackup(t *testing.T) {
 	}
 }
 
-// TestG22_VersionAndHelpUpToDate verifies Bug G22 and v1.8.1 flags.
+// TestG22_VersionAndHelpUpToDate verifies Bug G22 and v1.8.2 flags.
 func TestG22_VersionAndHelpUpToDate(t *testing.T) {
 	code, out, errStr := runCLI("--version")
-	if code != 0 || !strings.Contains(out, "1.8.1") {
-		t.Fatalf("G22 regression: expected version 1.8.1, got code=%d out=%q err=%q", code, out, errStr)
+	if code != 0 || !strings.Contains(out, "1.8.2") {
+		t.Fatalf("G22 regression: expected version 1.8.2, got code=%d out=%q err=%q", code, out, errStr)
 	}
 	code, help, errStr := runCLI("--help")
 	if code != 0 {

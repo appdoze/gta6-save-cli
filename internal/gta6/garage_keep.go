@@ -316,6 +316,17 @@ func ListStolenVehicles(raw []byte) ([]StolenVehicleEntry, error) {
 //
 // selector may be "all", a 0-based stolen index, a record hex ID (0x...), or a model name/code.
 func KeepStolenVehicles(raw []byte, selector string, allowExperimental bool) ([]byte, []string, error) {
+	cPre, err := jsav.Parse(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	invPre, okInv, err := cPre.DecodeBlock(BlockInventory)
+	if err != nil || !okInv || invPre == nil {
+		return nil, nil, fmt.Errorf("inventory block 0xd3f59a5e missing")
+	}
+	if err := checkSafeInventoryForGarageEdit(invPre); err != nil {
+		return nil, nil, err
+	}
 	stolen, err := ListStolenVehicles(raw)
 	if err != nil {
 		return nil, nil, err

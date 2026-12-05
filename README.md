@@ -33,7 +33,7 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 # Semantic + block-level diff between two saves
 .\bin\gta6lab.exe diff --a .\SARC0006 --b .\SARC0000
 
-# JOAAT-32 hashing & built-in offline lookup (5,727 named items from MIT gta6-hash-database, no --db needed!)
+# JOAAT-32 hashing & built-in offline lookup (13,534 named items from MIT gta6-hash-database + tarekmania/gta6-namehash confirmed.json, no --db needed!)
 .\bin\gta6lab.exe hash --joaat total_progress
 .\bin\gta6lab.exe hash --hash 0x5082e933
 .\bin\gta6lab.exe hash --find "rhino"
@@ -82,6 +82,7 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 .\bin\gta6lab.exe garage --file .\SARC0000 --add-big all --apply              # PS5-tested Rhino Tank, Brigade, '20 Marshall (call via ScooterBrothers)
 .\bin\gta6lab.exe garage --file .\SARC0000 --list-stolen
 .\bin\gta6lab.exe garage --file .\SARC0000 --keep-stolen all --apply          # [Experimental] Neon Tide v0.6.14 Keep-it for stolen street cars
+.\bin\gta6lab.exe garage --file .\SARC0000 --untag all --allow-experimental --apply # [Experimental — not PS5-tested] Clear inferred red-tag bit 0x10 on editor-added parked cars (Save Garage 1.49.0)
 .\bin\gta6lab.exe garage --file .\SARC0000 --add-car "dominator7" --apply         # 105 offline Starocean101 real game car templates
 .\bin\gta6lab.exe garage --file .\SARC0000 --add-car "Police Tempesta" --apply    # PS5-tested normal-spec police look (fuels & tunes at mod shops!)
 .\bin\gta6lab.exe garage --file .\SARC0000 --add-car buffalo6 --police --police-marking "Leonida Highway Patrol" --apply

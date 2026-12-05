@@ -13,6 +13,8 @@ Upstream Community Acknowledgements:
   Save-schema research (synced through v1.49.0), PS5-safe caps, trophy/fog (889 regions + Region visited 0x0f4a0603)/consumables/cheats/ASAV catalogs, real 100% completion modules (stunts, robberies, Hit 'n' Run VC 10 ContentIds, collectibles, 42 Top Fun drone routes + 14 fee unlocks, 100 basketball hoops + shot floor + Eris challenge), Vehicle Compendium (0xdbf71c51) & ownednow sync, invrepair duplicate-row repair, PS5-tested big vehicles (Rhino Tank, Brigade, '20 Marshall), criminal profile, and PS5 <-> Xbox conversion rules.
 - NotHGM / gta6-hash-database (https://github.com/NotHGM/gta6-hash-database) — MIT
   JOAAT-32 hash database, community hash shards, and embedded save/items.tsv (5,727 named items).
+- tarekmania / gta6-namehash (https://github.com/tarekmania/gta6-namehash) — MIT
+  Confirmed-only GTA 6 JOAAT-32 hash-to-name dictionary (`confirmed.json`: +7,807 verified lowercase & case-sensitive RAGE names merged into embedded offline lookup).
 - Noamb15 / gta6-ps5-to-victory (https://github.com/Noamb15/gta6-ps5-to-victory) — MIT
   Xbox Series Save Game Header (296-byte) and cross-platform ASAV header documentation.
 - EizoVoid / GTA-VI-61-CheatCodes-Unlocker (https://github.com/Eizovoid/GTA-VI-61-CheatCodes-Unlocker) — GPL-3.0

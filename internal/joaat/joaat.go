@@ -26,6 +26,20 @@ func Hash(s string) uint32 {
 	return h
 }
 
+// HashExact computes case-sensitive JOAAT-32 (used for camelCase RAGE struct field keys).
+func HashExact(s string) uint32 {
+	var h uint32
+	for i := 0; i < len(s); i++ {
+		h += uint32(s[i])
+		h += h << 10
+		h ^= h >> 6
+	}
+	h += h << 3
+	h ^= h >> 11
+	h += h << 15
+	return h
+}
+
 // FormatHex formats a uint32 hash as lowercase 0x-prefixed 8-hex-digit string.
 func FormatHex(h uint32) string {
 	return fmt.Sprintf("0x%08x", h)
