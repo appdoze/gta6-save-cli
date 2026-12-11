@@ -130,7 +130,9 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 ```
 
 ### Unified Data Catalog & Local REST API
-Sync and query **GTA VI community sources** (`six.mics.dev`, `NotHGM/gta6-hash-database`, `Eizovoid/GTA-VI-61-CheatCodes-Unlocker`, `xenoverse2saveeditor.fun`, `spk-c/ViceHex`, `NotHGM/save-garage`, `NeonTideVI/neon-tide`, `Starocean101`) locally — and automatically enrich `inspect --full`, `garage --list`, `blocks`, and `hash` with decoded names!
+Sync and query **GTA VI community sources** (`six.mics.dev`, `NotHGM/gta6-hash-database`, `Eizovoid/GTA-VI-61-CheatCodes-Unlocker`, `xenoverse2saveeditor.fun`, `spk-c/ViceHex`, `NotHGM/save-garage`, `Starocean101`) locally — and automatically enrich `inspect --full`, `garage --list`, `blocks`, and `hash` with decoded names!
+
+> **v1.9.1:** the `neontide` source is gone. `NeonTideVI/neon-tide` and its site were taken down (HTTP 404 since 2026-12-11), so `--sources neontide` now fails with a clear message. Stock vehicle builds (`--category builds`) still load from a `neontide/builds.rs` already in your cache. `catalog-sync` now exits 1 and lists each file that failed to download on stderr.
 ```powershell
 # Sync core community sources (~12 MB) into ~/.gta6lab/catalog (add --sources full to also pull the 149 MB 2.42M community hash shards)
 .\bin\gta6lab.exe catalog-sync --sources all

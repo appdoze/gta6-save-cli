@@ -23,7 +23,7 @@ import (
 	"gta6-save-cli/internal/jsav"
 )
 
-const version = "1.9.0"
+const version = "1.9.1"
 
 func usage(w io.Writer) {
 	fmt.Fprintf(w, `gta6lab v%s — Zero-dependency GTA VI CLI Save Editor (PS5 / Xbox / Victory / Whiplash JSAV & ASAV)
@@ -69,8 +69,8 @@ Commands:
     gta6lab asav-encrypt --file <jsav|zip> [--zip-entry <entry>] --template <orig_asav> [--template-zip-entry <e>] --key-file <keys.json> --out <SARC.asav> [--force]
     gta6lab asav-convert --file <asav|zip> [--zip-entry <entry>] --to <ps5|xbox> --key-file <keys.json> --out <SARC.asav> [--out-header <Save_Game_Header>] [--force]
 
-  Unified Data Catalog & Local REST API (hashdb, cheats61, xenoking, save-garage, ViceHex, neon-tide, starocean101, six.mics.dev):
-    gta6lab catalog-sync   [--cache <dir>] [--sources all|hashdb,cheats61,xenoking,savegarage,vicehex,neontide,starocean101,sixmics]
+  Unified Data Catalog & Local REST API (hashdb, cheats61, xenoking, save-garage, ViceHex, starocean101, six.mics.dev):
+    gta6lab catalog-sync   [--cache <dir>] [--sources all|full|hashdb,community,cheats61,xenoking,savegarage,vicehex,starocean101,sixmics] (exits 1 if any file fails to download)
     gta6lab catalog-status [--cache <dir>]
     gta6lab catalog-search [--cache <dir>] [--category all|vehicles|weapons|cheats|items|sections|stats|outfits|places|explorer] [--q <text>] [--hash <0x...>] [--limit 50]
     gta6lab api-serve      [--listen 127.0.0.1:7286] [--allow-lan] [--token <secret> | --no-auth] [--allow-any-path] [--cache <dir>] [--save <path>] [--zip-entry <entry>]
@@ -1801,7 +1801,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "catalog-sync":
 		fs := flag.NewFlagSet("catalog-sync", flag.ContinueOnError)
 		cacheDir := fs.String("cache", catalog.DefaultCacheDir(), "Local cache directory for synced catalog files")
-		sources := fs.String("sources", "all", "Comma-separated: all (core community sources ~10MB), full (adds 149MB 2.4M community shards), or specific IDs: hashdb,community,cheats61,xenoking,savegarage,vicehex,neontide,sixmics")
+		sources := fs.String("sources", "all", "Comma-separated: all (core community sources ~10MB), full (adds 149MB 2.4M community shards), or specific IDs: hashdb,community,cheats61,xenoking,savegarage,vicehex,starocean101,sixmics")
 		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
 			return code
 		}
@@ -1816,6 +1816,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 			out["stats"] = cat.Stats()
 		}
 		printJSON(stdout, out)
+		if man.TotalErr > 0 {
+			// A failed download used to show up only inside the JSON, with exit code 0.
+			for _, f := range man.Files {
+				if f.Error == "" {
+					continue
+				}
+				if strings.Contains(f.Error, f.URL) {
+					fmt.Fprintf(stderr, "warning: %s %s: %s\n", f.SourceID, f.LocalPath, f.Error)
+				} else {
+					fmt.Fprintf(stderr, "warning: %s %s: %s (%s)\n", f.SourceID, f.LocalPath, f.Error, f.URL)
+				}
+			}
+			fmt.Fprintf(stderr, "error: %d of %d catalog files failed to download (the cache keeps any earlier copy of them)\n", man.TotalErr, man.TotalOK+man.TotalErr)
+			return 1
+		}
 		return 0
 
 	case "catalog-status":

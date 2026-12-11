@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -62,14 +63,21 @@ func DefaultCacheDir() string {
 	return filepath.Join(home, ".gta6lab", "catalog")
 }
 
-// DefaultSources returns all 7 GTA VI community data sources from the blueprint.
+// RemovedSources lists catalog source IDs that were dropped because their upstream went away,
+// with the reason shown when someone still asks for one.
+var RemovedSources = map[string]string{
+	"neontide": "removed in v1.9.1: NeonTideVI/neon-tide, Offset32/neon-tide and neontidevi.netlify.app were taken down " +
+		"(HTTP 404 since 2026-12-11); a neontide/builds.rs already in the cache is still loaded",
+}
+
+// DefaultSources returns the 8 GTA VI community data sources: 7 fast ones synced by "all",
+// plus the opt-in "community" hash shards.
 func DefaultSources() []SourceDef {
 	const (
 		ghHashDB = "https://raw.githubusercontent.com/NotHGM/gta6-hash-database/main/"
 		ghCheats = "https://raw.githubusercontent.com/Eizovoid/GTA-VI-61-CheatCodes-Unlocker/main/"
 		ghGarage = "https://raw.githubusercontent.com/NotHGM/save-garage/main/"
 		ghVice   = "https://raw.githubusercontent.com/spk-c/ViceHex/main/"
-		ghNeon   = "https://raw.githubusercontent.com/NeonTideVI/neon-tide/main/"
 		xenoBase = "https://www.xenoverse2saveeditor.fun/"
 		micsBase = "https://six.mics.dev/"
 	)
@@ -177,23 +185,7 @@ func DefaultSources() []SourceDef {
 				{LocalPath: "vicehex/hash_database.py", URL: ghVice + "engine/hash_database.py", Kind: "py"},
 			},
 		},
-		{
-			ID:          "neontide",
-			Name:        "NeonTideVI/neon-tide",
-			Homepage:    "https://github.com/NeonTideVI/neon-tide",
-			License:     "GPL-3.0",
-			Description: "Rust GTA VI garage/vehicle builds (143+ models), fog cell mappings, weapons, garments, and outfit presets",
-			Files: []SourceFile{
-				{LocalPath: "neontide/builds.rs", URL: ghNeon + "neon-save-editor/src/builds.rs", Kind: "rs"},
-				{LocalPath: "neontide/garments.rs", URL: ghNeon + "neon-save-editor/src/garments.rs", Kind: "rs"},
-				{LocalPath: "neontide/fog_cells.rs", URL: ghNeon + "neon-save-editor/src/fog_cells.rs", Kind: "rs"},
-				{LocalPath: "neontide/vehicles.rs", URL: ghNeon + "neon-save-editor/src/vehicles.rs", Kind: "rs"},
-				{LocalPath: "neontide/weapons.rs", URL: ghNeon + "neon-save-editor/src/weapons.rs", Kind: "rs"},
-				{LocalPath: "neontide/outfit_presets.rs", URL: ghNeon + "neon-save-editor/src/outfit_presets.rs", Kind: "rs"},
-				{LocalPath: "neontide/presets.rs", URL: ghNeon + "neon-save-editor/src/presets.rs", Kind: "rs"},
-				{LocalPath: "neontide/api_data.json", URL: "https://neontidevi.netlify.app/api/data", Kind: "json"},
-			},
-		},
+		// "neontide" (NeonTideVI/neon-tide) was dropped in v1.9.1: the upstream was taken down. See RemovedSources.
 		{
 			ID:          "starocean101",
 			Name:        "Starocean101/Grand-theft-auto-6-game-save-editor-",
@@ -247,6 +239,31 @@ func Sync(cacheDir string, sources []SourceDef, selected []string, client *http.
 				want[t] = true
 			}
 		}
+	}
+
+	// Refuse IDs that are not in the source list (typos, or a source dropped upstream) instead of
+	// silently syncing nothing for them.
+	known := map[string]bool{}
+	for _, s := range sources {
+		known[strings.ToLower(s.ID)] = true
+	}
+	wantIDs := make([]string, 0, len(want))
+	for id := range want {
+		wantIDs = append(wantIDs, id)
+	}
+	sort.Strings(wantIDs)
+	for _, id := range wantIDs {
+		if known[id] {
+			continue
+		}
+		if why, ok := RemovedSources[id]; ok {
+			return nil, fmt.Errorf("catalog source %q is no longer available: %s", id, why)
+		}
+		ids := make([]string, 0, len(sources))
+		for _, s := range sources {
+			ids = append(ids, s.ID)
+		}
+		return nil, fmt.Errorf("unknown catalog source %q (known: all, full, %s)", id, strings.Join(ids, ", "))
 	}
 
 	type job struct {

@@ -3,8 +3,31 @@ package catalog
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
+
+// TestRemovedAndUnknownSources checks that the taken-down Neon Tide source is gone from the defaults and
+// that asking for it, or for an unknown ID, fails with a clear error before any download starts.
+func TestRemovedAndUnknownSources(t *testing.T) {
+	for _, s := range DefaultSources() {
+		if strings.EqualFold(s.ID, "neontide") {
+			t.Fatalf("neontide is still a default source")
+		}
+		for _, f := range s.Files {
+			if u := strings.ToLower(f.URL); strings.Contains(u, "neontidevi") || strings.Contains(u, "neon-tide") {
+				t.Fatalf("dead Neon Tide URL still synced: %s", f.URL)
+			}
+		}
+	}
+	tmp := t.TempDir()
+	if _, err := Sync(tmp, DefaultSources(), []string{"neontide"}, nil); err == nil || !strings.Contains(err.Error(), "no longer available") {
+		t.Fatalf("expected a 'no longer available' error for neontide, got %v", err)
+	}
+	if _, err := Sync(tmp, DefaultSources(), []string{"hashdb,typo"}, nil); err == nil || !strings.Contains(err.Error(), `unknown catalog source "typo"`) {
+		t.Fatalf("expected an unknown-source error, got %v", err)
+	}
+}
 
 func TestSyncAndUnifiedIndex(t *testing.T) {
 	mux := http.NewServeMux()

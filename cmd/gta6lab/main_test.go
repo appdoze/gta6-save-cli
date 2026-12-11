@@ -143,11 +143,19 @@ func TestG13_BadValuesAndNoOpNeverReportAppliedOrBackup(t *testing.T) {
 	}
 }
 
-// TestG22_VersionAndHelpUpToDate verifies Bug G22 and v1.9.0 flags.
+// TestCatalogSyncRemovedSource checks that catalog-sync refuses the taken-down neontide source with exit 1.
+func TestCatalogSyncRemovedSource(t *testing.T) {
+	code, _, errStr := runCLI("catalog-sync", "--cache", t.TempDir(), "--sources", "neontide")
+	if code != 1 || !strings.Contains(errStr, "no longer available") {
+		t.Fatalf("expected exit 1 and a 'no longer available' error, got code=%d err=%q", code, errStr)
+	}
+}
+
+// TestG22_VersionAndHelpUpToDate verifies Bug G22 and v1.9.1 flags.
 func TestG22_VersionAndHelpUpToDate(t *testing.T) {
 	code, out, errStr := runCLI("--version")
-	if code != 0 || !strings.Contains(out, "1.9.0") {
-		t.Fatalf("G22 regression: expected version 1.9.0, got code=%d out=%q err=%q", code, out, errStr)
+	if code != 0 || !strings.Contains(out, "1.9.1") {
+		t.Fatalf("G22 regression: expected version 1.9.1, got code=%d out=%q err=%q", code, out, errStr)
 	}
 	code, help, errStr := runCLI("--help")
 	if code != 0 {

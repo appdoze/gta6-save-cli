@@ -21,7 +21,7 @@ Upstream Community Acknowledgements:
   61 story-mode cheat unlock item IDs and tracker mappings.
 - spk-c / ViceHex (https://github.com/spk-c/ViceHex) — GPL-3.0
   Vehicle catalog and binary payload structure notes.
-- NeonTideVI / neon-tide (https://github.com/NeonTideVI/neon-tide) — GPL-3.0-or-later
+- NeonTideVI / neon-tide (https://github.com/NeonTideVI/neon-tide, taken down: HTTP 404 since 2026-12-11) — GPL-3.0-or-later
   Stock vehicle build specs, aircraft classifications, police-look builds, and Keep-it stolen car workflow.
 - Starocean101 / Grand-theft-auto-6-game-save-editor- (https://github.com/Starocean101/Grand-theft-auto-6-game-save-editor-) — GPL-3.0
   Hash name/label dictionaries, vehicle catalog, coordinate bounds research, and embedded 105 real game-written car templates (`car_templates.json`) & police department markings.
