@@ -143,11 +143,11 @@ func TestG13_BadValuesAndNoOpNeverReportAppliedOrBackup(t *testing.T) {
 	}
 }
 
-// TestG22_VersionAndHelpUpToDate verifies Bug G22 and v1.8.2 flags.
+// TestG22_VersionAndHelpUpToDate verifies Bug G22 and v1.9.0 flags.
 func TestG22_VersionAndHelpUpToDate(t *testing.T) {
 	code, out, errStr := runCLI("--version")
-	if code != 0 || !strings.Contains(out, "1.8.2") {
-		t.Fatalf("G22 regression: expected version 1.8.2, got code=%d out=%q err=%q", code, out, errStr)
+	if code != 0 || !strings.Contains(out, "1.9.0") {
+		t.Fatalf("G22 regression: expected version 1.9.0, got code=%d out=%q err=%q", code, out, errStr)
 	}
 	code, help, errStr := runCLI("--help")
 	if code != 0 {
@@ -160,7 +160,7 @@ func TestG22_VersionAndHelpUpToDate(t *testing.T) {
 		"--allow-before-ending", "--reset-vest", "--strip-outfit-hiders", "--unlock-state15",
 		"--make-spendable", "--unlock-tracker-removal", "--strip-trackers",
 		"--add-big", "--list-stolen", "--keep-stolen", "--police", "--police-marking",
-		"--upgrade-idx", "--upgrades", "--list-properties", "--give-property",
+		"--upgrade-idx", "--upgrades", "--list-properties", "--list-plate-designs", "--plate-design", "--give-property",
 		"--real-stunts", "--real-robberies", "--real-races", "--real-races-full", "--real-collectibles", "--real-drones", "--real-hoops", "--real-all",
 		"--real-extras", "--unlock-activities", "--complete-discovery", "--house-repairs",
 		"--leave-region", "dupes", "jason-strength", "--if-sha256", "--out-manual", "asav-convert",

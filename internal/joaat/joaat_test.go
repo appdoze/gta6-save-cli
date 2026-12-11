@@ -17,8 +17,14 @@ func TestHash(t *testing.T) {
 	if got := HashExact("savedChallengeSets"); got != 0x0d01aa6b {
 		t.Fatalf("HashExact(savedChallengeSets) = 0x%08x, want 0x0d01aa6b", got)
 	}
-	if cnt := BuiltinNamedItemCount(); cnt < 13587 {
-		t.Fatalf("expected >=13587 built-in named hashes, got %d", cnt)
+	if cnt := BuiltinNamedItemCount(); cnt < 14561 {
+		t.Fatalf("expected >=14561 built-in named hashes, got %d", cnt)
+	}
+	if ent, ok := LookupBuiltinItem(0xb0117842); !ok || ent.Name != "slotid_ammo" || ent.Source != "gta6-hash-database slots (MIT)" {
+		t.Fatalf("expected MIT gta6-hash-database slots entry 0xb0117842=slotid_ammo, got (%+v, %v)", ent, ok)
+	}
+	if ent, ok := LookupBuiltinItem(0x9eee75df); !ok || ent.Name != "accuracy" || ent.Source != "gta6-hash-database stat_bases (MIT)" {
+		t.Fatalf("expected MIT gta6-hash-database stat_bases entry 0x9eee75df=accuracy, got (%+v, %v)", ent, ok)
 	}
 	if ent, ok := LookupBuiltinItem(0x000345c0); !ok || ent.Name != "Gait_Run" || ent.Meaning != "" || ent.Source != "tarekmania/gta6-namehash (MIT)" {
 		t.Fatalf("expected MIT tarekmania/gta6-namehash confirmed entry 0x000345c0=Gait_Run in Source (not Meaning), got (%+v, %v)", ent, ok)

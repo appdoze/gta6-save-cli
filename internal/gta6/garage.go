@@ -191,6 +191,13 @@ func SetVehiclePlate(raw []byte, vehIdx int, plateText string) ([]byte, string, 
 	for i, v := range blobInts {
 		blob[i] = byte(v & 0xff)
 	}
+	// Save Garage v1.57.0 PS5 Pro fix (6 Dec 2026): strip any fixed plate_text part word
+	// (slot 0xa622a940, 923 words) from Tag 1 BEFORE writing Tag 7, otherwise the PS5
+	// ignores Tag 7 and overwrites it back to the fixed plate on load.
+	blob, droppedPlateWords, err := recordDropWords(blob, plateTextWords)
+	if err != nil {
+		return nil, "", fmt.Errorf("vehicle #%d strip fixed plate_text word: %w", vehIdx, err)
+	}
 	plateOff, plateLen, err := locateVehiclePlateTag(blob)
 	if err != nil {
 		return nil, "", fmt.Errorf("vehicle #%d payload: %w", vehIdx, err)
@@ -201,7 +208,10 @@ func SetVehiclePlate(raw []byte, vehIdx int, plateText string) ([]byte, string, 
 
 	for i := 0; i < 8; i++ {
 		blob[plateOff+i] = padded[i]
-		blobInts[plateOff+i] = int64(padded[i])
+	}
+	newBlobInts := make([]int64, len(blob))
+	for i, b := range blob {
+		newBlobInts[i] = int64(b)
 	}
 
 	// Recompute IEEE CRC-32 checksum and preserve int32 signedness convention
@@ -216,7 +226,7 @@ func SetVehiclePlate(raw []byte, vehIdx int, plateText string) ([]byte, string, 
 	ent, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockVehPayloads))
 	cur := blkBytes
 	dataPath := jsav.ExpandBlockPath(ent, cur, fmt.Sprintf("$0x74b31be3.%d.$0x08ccb621.$data", matchIdx))
-	cur, _, _, err = jsav.EditJSONPath(cur, dataPath, formatInt64ArrayJSON(blobInts), false)
+	cur, _, _, err = jsav.EditJSONPath(cur, dataPath, formatInt64ArrayJSON(newBlobInts), false)
 	if err != nil {
 		return nil, "", err
 	}
@@ -229,7 +239,11 @@ func SetVehiclePlate(raw []byte, vehIdx int, plateText string) ([]byte, string, 
 	if err != nil {
 		return nil, "", err
 	}
-	msg := fmt.Sprintf("vehicle #%d (%s) plate -> %q (CRC32 0x%08x)", vehIdx, vehicleDisplayName(models[vehIdx]), strings.TrimSpace(padded), newCRC)
+	dropNote := ""
+	if droppedPlateWords > 0 {
+		dropNote = fmt.Sprintf(", stripped %d fixed plate_text override word(s)", droppedPlateWords)
+	}
+	msg := fmt.Sprintf("vehicle #%d (%s) plate -> %q (CRC32 0x%08x%s)", vehIdx, vehicleDisplayName(models[vehIdx]), strings.TrimSpace(padded), newCRC, dropNote)
 	return rebuilt, msg, nil
 }
 

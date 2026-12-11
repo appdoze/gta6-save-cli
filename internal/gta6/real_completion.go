@@ -1313,9 +1313,75 @@ func readSaveTimestampSec(c *jsav.Container) int64 {
 	return v
 }
 
+// Save Garage v1.55.0 (engine/collectibles2.py + engine/gangs.py):
+// Eight gang hideouts hold one of the 34 luxury watches; marking a hideout's watch before
+// its hideout watch slot (0x0e3a164e under a 0x6112a557 watch label) is taken can soft-lock
+// that hideout on PS5. Always leave uncleared hideout watches out of --real-collectibles.
+var hideoutWatchPairs = []struct {
+	Owner     string
+	WatchName string
+}{
+	{"compoundkoltbowlingalley", "crowex013"},
+	{"compoundlapolillanegrafishwarehouse", "crowex009"},
+	{"compoundcriminalweaponsexport", "crowex011"},
+	{"compoundguardiabrothersdistributioncenter", "blancgiroux011"},
+	{"compoundguardiabrothersstagingpoint", "crowex005"},
+	{"compoundpttyabandonedcommunitycenter", "novak006"},
+	{"compoundpttyhouselockup", "blancgiroux010"},
+	{"compoundlapolillanegrasafehouse", "blancgiroux012"},
+}
+
+var gangHideoutSlots = [4]uint32{0x1a4b1e08, 0x28c1baf5, 0x76fb5767, 0x8544f3fa}
+
+var gangWatchLabelHashes = map[uint32]bool{
+	0x6a3946ae: true, 0x0368ccbe: true, 0xb0f0574a: true, 0x9654ebf3: true, 0xf68c21a0: true, // Crowex Watch
+	0xcf04c5b9: true, 0x415c4713: true, 0xee789964: true, // Blanc & Giroux Watch
+	0xb92fdddb: true, 0x7966aa6a: true, // Novak Watch
+}
+
+// Save Garage v1.55.0: Wyman's Classic Car Collection shell keys (15 unnamed keys in 0xe4fcc5fa).
+// Never mark these in collectibles sweeps — doing so breaks Wyman's classic car restoration.
+var wymanShellsAll = map[uint32]bool{
+	0x19bdda73: true, 0x572e80f9: true, 0x0860b7b9: true, 0x6c6cab75: true, 0xe821aa64: true,
+	0x459290fb: true, 0xf6181328: true, 0xd2637ee8: true, 0xa0159a4d: true, 0x50c8c888: true,
+	0x33c441b0: true, 0xcefaf090: true, 0x53c7ad65: true, 0xb02ce62e: true, 0xabd9fea9: true,
+}
+
+func hideoutWatchTaken(st *statsEditor, owner string) bool {
+	o := joaat.Hash(owner)
+	const (
+		bSlotTaken uint32 = 0x0e3a164e
+		bSlotItem  uint32 = 0x6112a557
+	)
+	for _, q := range gangHideoutSlots {
+		item, okI := st.getInt(bSlotItem, q, o)
+		if !okI || item == 0 || !gangWatchLabelHashes[uint32(item)] {
+			continue
+		}
+		if taken, okT := st.getBool(bSlotTaken, q, o); okT && taken {
+			return true
+		}
+		if takenI, okTI := st.getInt(bSlotTaken, q, o); okTI && takenI != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func heldOutHideoutWatchHashes(st *statsEditor) map[uint32]bool {
+	out := make(map[uint32]bool)
+	for _, hw := range hideoutWatchPairs {
+		if !hideoutWatchTaken(st, hw.Owner) {
+			out[joaat.Hash("watch"+hw.WatchName)] = true
+		}
+	}
+	return out
+}
+
 // applyRealCollectibles marks the three proven Save Garage collectible categories in
-// block 0xe4fcc5fa (12 magazines, 480 collectible cards, 34 luxury watches), leaving
-// turnedInCounts and non-zero entries untouched, and updates numcollected + checklist
+// block 0xe4fcc5fa (12 magazines, 480 collectible cards, 34 luxury watches — holding out
+// any uncleared gang hideout watches per Save Garage v1.55.0 so hideouts never soft-lock),
+// leaving turnedInCounts and non-zero entries untouched, and updates numcollected + checklist
 // percentages (Save Garage engine/collectibles2.py:661-789).
 func applyRealCollectibles(c *jsav.Container, st *statsEditor) ([]byte, bool, []string, error) {
 	colBytes, ok := c.BlockBytes(BlockCollectibles)
@@ -1373,9 +1439,13 @@ func applyRealCollectibles(c *jsav.Container, st *statsEditor) ([]byte, bool, []
 		stateReturned int64 = 7
 	)
 
-	var markedMags, markedWatches, markedCards int64
+	heldWatches := heldOutHideoutWatchHashes(st)
+	var markedMags, markedWatches, markedCards, heldOutCount int64
 	// 1. Proven magazines (11 named + 0xbddb04f2): (timestamp=1, stateFlags=5)
 	for _, h := range provenMagazineHashes {
+		if wymanShellsAll[h] {
+			continue
+		}
 		idx, ok := uPos[h]
 		if !ok {
 			continue
@@ -1391,13 +1461,20 @@ func applyRealCollectibles(c *jsav.Container, st *statsEditor) ([]byte, bool, []
 		uTime[idx], uFlags[idx] = 1, stateDone
 		markedMags++
 	}
-	// 2. Proven luxury watches (34): (timestamp=nowSec, stateFlags=5)
+	// 2. Proven luxury watches (34, minus any uncleared gang hideout watches): (timestamp=nowSec, stateFlags=5)
 	for _, h := range provenWatchHashes {
+		if wymanShellsAll[h] {
+			continue
+		}
 		idx, ok := uPos[h]
 		if !ok {
 			continue
 		}
 		if uFlags[idx] == stateDone || uFlags[idx] == stateReturned {
+			continue
+		}
+		if heldWatches[h] {
+			heldOutCount++
 			continue
 		}
 		if uTime[idx] != 0 || uFlags[idx] != 0 {
@@ -1410,6 +1487,9 @@ func applyRealCollectibles(c *jsav.Container, st *statsEditor) ([]byte, bool, []
 	}
 	// 3. Proven collectible cards (480): (timestamp=nowSec, stateFlags=5, foundCounts=1, turnedInCounts unchanged)
 	for _, h := range provenCardHashes {
+		if wymanShellsAll[h] {
+			continue
+		}
 		idx, ok := iPos[h]
 		if !ok {
 			continue
@@ -1457,8 +1537,12 @@ func applyRealCollectibles(c *jsav.Container, st *statsEditor) ([]byte, bool, []
 		st.setFloat(bTP, "soldsportscards", nil, pct32(15, 15))
 	}
 
+	heldNote := ""
+	if heldOutCount > 0 {
+		heldNote = fmt.Sprintf(", held out %d uncleared gang hideout watch(es) for PS5 safety", heldOutCount)
+	}
 	if len(uDirtyFlags) == 0 && len(iDirtyFlags) == 0 {
-		return nil, false, []string{"real collectibles: all proven magazines (12), cards (480), and watches (34) already marked"}, nil
+		return nil, false, []string{fmt.Sprintf("real collectibles: all safe proven magazines (12), cards (480), and eligible watches already marked%s", heldNote)}, nil
 	}
 
 	ent, _ := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockCollectibles))
@@ -1499,7 +1583,7 @@ func applyRealCollectibles(c *jsav.Container, st *statsEditor) ([]byte, bool, []
 		}
 	}
 
-	return nextCol, true, []string{fmt.Sprintf("real collectibles: marked +%d magazines, +%d cards, +%d watches in 0xe4fcc5fa (turnedInCounts preserved)", markedMags, markedCards, markedWatches)}, nil
+	return nextCol, true, []string{fmt.Sprintf("real collectibles: marked +%d magazines, +%d cards, +%d watches in 0xe4fcc5fa (turnedInCounts preserved%s)", markedMags, markedCards, markedWatches, heldNote)}, nil
 }
 
 // applyRealDrones completes all 14 Top Fun Drone venues x 3 routes (42 time trials),

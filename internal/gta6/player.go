@@ -29,7 +29,7 @@ type PlayerEdit struct {
 	LuciaProfile    *float64 // -100..+10 (real saves & Astra XO; Save Garage uses -100..0.25; $0x22a87829.$0xdad204f6 -> $0x177caa16)
 	JasonProfile    *float64 // -100..+10 (real saves & Astra XO; Save Garage uses -100..0.25; $0x22a87829.$0xdad204f6 -> $0x177caa16)
 	SpecialMeter    *int     // [EXPERIMENTAL] 1..100, raise-only: slot 24 in $0x749dbb9e for Lucia & Jason (Save Garage player.py)
-	Skills          *int     // [EXPERIMENTAL] 1..99, raise-only: slots 9,10,13,14,15,19,20,35 in $0x749dbb9e for Lucia & Jason (Save Garage player.py)
+	Skills          *int     // [EXPERIMENTAL] 1..99, raise-only: slots 9,10,13,15,19,20,35 in $0x749dbb9e for Lucia & Jason (Save Garage v1.54+ player.py; slot 14 is BodyWeight)
 	UnlockPhoneApps bool     // ORs phone apps bitfield ($0x13964c2c in 0x96f1a1c3) with 8111 (unlocks Scooter Bros early)
 }
 
@@ -195,9 +195,9 @@ func EditPlayer(raw []byte, req PlayerEdit) ([]byte, []string, error) {
 				}
 				idxByChar[who] = idx
 			}
-			// Raise-only special meter (slot 24) & skills (slots 9,10,13,14,15,19,20,35)
+			// Raise-only special meter (slot 24) & skills (slots 9,10,13,15,19,20,35; slot 14 is BodyWeight per Save Garage v1.54+)
 			if req.SpecialMeter != nil || req.Skills != nil {
-				skillSlots := []int{9, 10, 13, 14, 15, 19, 20, 35}
+				skillSlots := []int{9, 10, 13, 15, 19, 20, 35}
 				for _, ch := range []struct{ key, label string }{{"lucia", "Lucia"}, {"jason", "Jason"}} {
 					idx, found := idxByChar[ch.key]
 					if !found {
@@ -247,7 +247,7 @@ func EditPlayer(raw []byte, req PlayerEdit) ([]byte, []string, error) {
 							actions = append(actions, fmt.Sprintf("%s special meter (slot 24): %d -> %d [experimental]", ch.label, oldMeter, *req.SpecialMeter))
 						}
 						if skillsRaised > 0 {
-							actions = append(actions, fmt.Sprintf("%s skills (%d/8 slots raised -> %d) [experimental]", ch.label, skillsRaised, *req.Skills))
+							actions = append(actions, fmt.Sprintf("%s skills (%d/7 slots raised -> %d) [experimental]", ch.label, skillsRaised, *req.Skills))
 						}
 					}
 				}

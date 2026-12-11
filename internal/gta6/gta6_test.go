@@ -327,7 +327,7 @@ func TestAllFivePhasesEndToEnd(t *testing.T) {
 		}
 	}
 
-	// Verify per-ammo safe caps (pistol=100, RPG=4 — NOT 999!)
+	// Verify per-ammo safe caps (pistol=100, RPG=5 — NOT 999!)
 	invAfter, _, _ := cAfter.DecodeBlock(BlockInventory)
 	c0 := invAfter["$0x789bdd41"].([]any)[0].(map[string]any)["$0xfc8f2620"].(map[string]any)
 	c1 := invAfter["$0x789bdd41"].([]any)[1].(map[string]any)["$0xfc8f2620"].(map[string]any)
@@ -337,8 +337,8 @@ func TestAllFivePhasesEndToEnd(t *testing.T) {
 	if len(amts0) != 5 {
 		t.Fatalf("expected Lazer child part row removed from Lucia $0xfc8f2620 (len 5), got len %d", len(amts0))
 	}
-	if amts0[4] != 100 || amts1[1] != 4 {
-		t.Fatalf("expected PS5-safe ammo caps pistol=100 rpg=4, got pistol=%d rpg=%d", amts0[4], amts1[1])
+	if amts0[4] != 100 || amts1[1] != 5 {
+		t.Fatalf("expected PS5-safe ammo caps pistol=100 rpg=5, got pistol=%d rpg=%d", amts0[4], amts1[1])
 	}
 
 	// Phase 1 Diff

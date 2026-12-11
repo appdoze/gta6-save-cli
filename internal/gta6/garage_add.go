@@ -183,16 +183,24 @@ func resolveFreeGarageSpot(inv0, vsub map[string]any) (parentIdx int64, slotHash
 		itemByUID[uint64(mainUIDs[i])] = mainItems[i]
 	}
 
-	// Build set of occupied (parentIdx, slotHash) pairs from vsub
+	// Build set of occupied (parentIdx, slotHash) pairs from ALL rows in vsub — including
+	// factory cars with record key == 0 and rows parked via $0xc63eb2eb (V_PARK), so newly
+	// added cars never double-book an occupied spot (Twist It GTA v2.2.12).
 	vParents := extractInt64Data(vsub["$0xc5730137"])
 	vSlots := extractUint32Data(vsub["$0x12ae4287"])
+	vParks := extractUint32Data(vsub["$0xc63eb2eb"])
 	type spotKey struct {
 		p int64
 		s uint32
 	}
-	occupied := make(map[spotKey]bool, len(vParents))
-	for i := 0; i < len(vParents) && i < len(vSlots); i++ {
-		occupied[spotKey{vParents[i], vSlots[i]}] = true
+	occupied := make(map[spotKey]bool, len(vParents)*2)
+	for i := 0; i < len(vParents); i++ {
+		if i < len(vSlots) && vSlots[i] != 0 {
+			occupied[spotKey{vParents[i], vSlots[i]}] = true
+		}
+		if i < len(vParks) && vParks[i] != 0 {
+			occupied[spotKey{vParents[i], vParks[i]}] = true
+		}
 	}
 
 	g1 := joaat.Hash("garage_01")
@@ -459,9 +467,31 @@ func AddStockVehicle(raw []byte, spec StockVehicleInput, allowAircraft, allowUnc
 	if err != nil {
 		return nil, "", err
 	}
-	// X2: Append game-made child mod rows (e.g. Police Tempesta's 27 rows) to inv[0].$0xfc8f2620
+	// X2 + Save Garage v1.57.0 (TRUNKS OF ADDED CARS): Build child rows to append to inv[0].$0xfc8f2620
 	// parented to newUID, registering newUID in $0xd558e4da and each row in $0xabb1e011.
-	if len(spec.ChildRows) > 0 {
+	// If the car has a known trunk size (2, 4, 6, or 10) and no slotid_trunk row yet, append
+	// vehicle_trunk_storage_<N> at slotid_trunk (qty=1, eq=false) so heist bags stow on PS5.
+	childRows := append([]VehicleChildRowSpec(nil), spec.ChildRows...)
+	slotTrunk := joaat.Hash("slotid_trunk")
+	hasTrunkRow := false
+	for _, cr := range childRows {
+		if cr.SlotHash == slotTrunk {
+			hasTrunkRow = true
+			break
+		}
+	}
+	trunkAddedSize := 0
+	if !hasTrunkRow && !spec.Aircraft && !RiskyAircraftModels[spec.ModelHash] && !RiskyAircraftModels[itemH] {
+		if sz := VehicleTrunkSize(spec.ModelHash, itemH); sz > 0 {
+			childRows = append(childRows, VehicleChildRowSpec{
+				ItemHash: joaat.Hash(fmt.Sprintf("vehicle_trunk_storage_%d", sz)),
+				SlotHash: slotTrunk,
+				Equipped: false,
+			})
+			trunkAddedSize = sz
+		}
+	}
+	if len(childRows) > 0 {
 		decInv, dErr := decodeInventoryBlockMap(cur)
 		if dErr != nil || decInv == nil {
 			return nil, "", fmt.Errorf("re-decode inventory block for vehicle child rows: %w", dErr)
@@ -475,9 +505,9 @@ func AddStockVehicle(raw []byte, spec StockVehicleInput, allowAircraft, allowUnc
 			return nil, "", fmt.Errorf("re-decoded primary inventory malformed")
 		}
 		usedChildUIDs := collectAllInventoryUIDs(decInv)
-		guids := allocInv0GUIDBlock(decInv, usedChildUIDs, len(spec.ChildRows))
-		childSpecs := make([]inv0MainRowSpec, len(spec.ChildRows))
-		for i, cr := range spec.ChildRows {
+		guids := allocInv0GUIDBlock(decInv, usedChildUIDs, len(childRows))
+		childSpecs := make([]inv0MainRowSpec, len(childRows))
+		for i, cr := range childRows {
 			childSpecs[i] = inv0MainRowSpec{
 				GUID:       guids[i],
 				ParentGUID: newUID,
@@ -504,8 +534,12 @@ func AddStockVehicle(raw []byte, spec StockVehicleInput, allowAircraft, allowUnc
 		return nil, "", err
 	}
 	childNote := ""
-	if len(spec.ChildRows) > 0 {
+	if len(spec.ChildRows) > 0 && trunkAddedSize > 0 {
+		childNote = fmt.Sprintf(", +%d mod rows, +%d-slot trunk", len(spec.ChildRows), trunkAddedSize)
+	} else if len(spec.ChildRows) > 0 {
 		childNote = fmt.Sprintf(", +%d mod rows", len(spec.ChildRows))
+	} else if trunkAddedSize > 0 {
+		childNote = fmt.Sprintf(", +%d-slot trunk", trunkAddedSize)
 	}
 	msg := fmt.Sprintf("added vehicle %s (item 0x%08x, record 0x%08x, CRC32 0x%08x%s) at garage index %d (uid=%d, slot=0x%08x)", spec.Name, itemH, freshPID, crc, childNote, len(models), newUID, slotHash)
 	return rebuilt, msg, nil

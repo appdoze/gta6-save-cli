@@ -23,7 +23,7 @@ import (
 	"gta6-save-cli/internal/jsav"
 )
 
-const version = "1.8.2"
+const version = "1.9.0"
 
 func usage(w io.Writer) {
 	fmt.Fprintf(w, `gta6lab v%s — Zero-dependency GTA VI CLI Save Editor (PS5 / Xbox / Victory / Whiplash JSAV & ASAV)
@@ -57,7 +57,7 @@ Commands:
     gta6lab wardrobe    --file <save|zip> [--zip-entry <entry>] [--reset-vest] [--strip-outfit-hiders] [--unlock-state15] [--apply]
 
   Phase 4 — Garage, Properties, Vehicles & Donor Transplant:
-    gta6lab garage      --file <save|zip> [--zip-entry <entry>] [--list | --list-properties | --give-property <name|hash|all-garages> [--allow-experimental] | --upgrade-idx <N|all> [--upgrades turbo,transmission,nitrous] | --list-stolen | --keep-stolen all|idx|0x...|name (experimental) | --untag all|idx|0x... (experimental) | --add-big rhino|brigade|marshall|all | --add-car <name|hash> [--police [--police-marking <dept>]] [--allow-aircraft] [--allow-experimental] | --import-car <car.json> | --set-plate-idx N --plate "AAA  BBB" | --remove N,M | --remove-aircraft | --unlock-tracker-removal | --strip-trackers (experimental) | --export-idx N --out car.json] [--apply]
+    gta6lab garage      --file <save|zip> [--zip-entry <entry>] [--list | --list-properties | --list-plate-designs | --give-property <name|hash|all-garages> [--allow-experimental] | --upgrade-idx <N|all> [--upgrades turbo,transmission,nitrous] | --list-stolen | --keep-stolen all|idx|0x...|name (experimental) | --untag all|idx|0x... (experimental) | --add-big rhino|brigade|marshall|all | --add-car <name|hash> [--police [--police-marking <dept>]] [--allow-aircraft] [--allow-experimental] | --import-car <car.json> | --set-plate-idx N [--plate "AAA  BBB"] [--plate-design <name|hex>] [--allow-experimental] | --remove N,M | --remove-aircraft | --unlock-tracker-removal | --strip-trackers (experimental) | --export-idx N --out car.json] [--apply]
     gta6lab transplant  --from <donor> [--from-zip-entry <e>] --to <target> [--to-zip-entry <e>] --subsystems fog,challenges,tools,looks,clock,relationship [--apply]
 
   Phase 5 — Presets (100%% & Modded), Real 100%% Completion, Recipes & Layer-2 ASAV:
@@ -1081,6 +1081,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		ze := fs.String("zip-entry", "", "Optional ZIP entry")
 		list := fs.Bool("list", false, "List all garage vehicles with plates & risk flags")
 		listProps := fs.Bool("list-properties", false, "List all 39 known garages & properties with ownership status")
+		listPlateDesigns := fs.Bool("list-plate-designs", false, "List all 94 GTA VI license plate background designs (38 shop-sold + 56 specialty/states/military/service/dealer)")
 		giveProp := fs.String("give-property", "", "Give garage(s)/property by name, 0x hash, or 'all-garages' (safehouses/story/impounds require --allow-experimental)")
 		upgradeIdx := fs.String("upgrade-idx", "", "Install PS5-tested performance upgrades on garage vehicle index(es) (e.g. '0', '0,2', or 'all')")
 		upgradesList := fs.String("upgrades", "turbo,transmission,nitrous", "Comma-separated upgrades for --upgrade-idx: turbo, transmission, nitrous (or all)")
@@ -1094,8 +1095,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		importCar := fs.String("import-car", "", "Import a VehicleDonor JSON file (exported via --export-idx)")
 		allowAir := fs.Bool("allow-aircraft", false, "Allow adding/importing aircraft models (unsafe on PS5)")
 		allowExp := fs.Bool("allow-experimental", false, "Allow adding vehicle builds not yet marked ps5_confirmed")
-		plateIdx := fs.Int("set-plate-idx", -1, "Vehicle index whose custom plate to edit")
-		plateText := fs.String("plate", "", "New 1..8 char ASCII license plate")
+		plateIdx := fs.Int("set-plate-idx", -1, "Vehicle index whose custom plate text and/or design to edit")
+		plateText := fs.String("plate", "", "New 6-char ('GTALAB') or 8-char ('GTA  LAB') ASCII license plate (strips any fixed plate_text override word from Tag 1)")
+		plateDesign := fs.String("plate-design", "", "[EXPERIMENTAL] Set vehicle plate background design by name or hex (non-shop designs require --allow-experimental; see --list-plate-designs)")
 		removeStr := fs.String("remove", "", "Comma-separated vehicle indices to remove from garage")
 		removeAir := fs.Bool("remove-aircraft", false, "Remove risky aircraft models from garage slots")
 		unlockTracker := fs.Bool("unlock-tracker-removal", false, "PS5-tested Save Garage 1.48 fix: unlock tracker removal early (Randy's mission flags) so mod shops accept added cars")
@@ -1105,6 +1107,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
 		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
 			return code
+		}
+		if *listPlateDesigns {
+			designs := gta6.ListPlateDesigns()
+			printJSON(stdout, map[string]any{"count": len(designs), "designs": designs})
+			return 0
 		}
 		if *file == "" {
 			fmt.Fprintln(stderr, "error: --file is required")
@@ -1290,12 +1297,31 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 0
 		}
 		if *plateIdx >= 0 {
-			next, msg, err := gta6.SetVehiclePlate(raw, *plateIdx, *plateText)
-			if err != nil {
-				fmt.Fprintln(stderr, "error:", err)
+			if *plateText == "" && *plateDesign == "" {
+				fmt.Fprintln(stderr, "error: --set-plate-idx requires --plate and/or --plate-design")
 				return 1
 			}
-			return finishMutation(t, raw, next, []string{msg}, *apply, stdout, stderr)
+			cur := raw
+			var acts []string
+			if *plateText != "" {
+				next, msg, err := gta6.SetVehiclePlate(cur, *plateIdx, *plateText)
+				if err != nil {
+					fmt.Fprintln(stderr, "error:", err)
+					return 1
+				}
+				cur = next
+				acts = append(acts, msg)
+			}
+			if *plateDesign != "" {
+				next, msg, err := gta6.SetVehiclePlateDesign(cur, *plateIdx, *plateDesign, *allowExp)
+				if err != nil {
+					fmt.Fprintln(stderr, "error:", err)
+					return 1
+				}
+				cur = next
+				acts = append(acts, msg)
+			}
+			return finishMutation(t, raw, cur, acts, *apply, stdout, stderr)
 		}
 		if *unlockTracker {
 			next, acts, err := gta6.UnlockTrackerRemoval(raw)

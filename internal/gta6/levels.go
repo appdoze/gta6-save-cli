@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"gta6-save-cli/internal/joaat"
 	"gta6-save-cli/internal/jsav"
 )
 
@@ -24,18 +25,37 @@ const (
 
 	physiqueMuscleLevel    = "$0x2c4379f2"
 	physiqueMusclePoints   = "$0x6d5fdcac"
-	physiqueMuscleProgress = "$0x98a91935" // quarter-levels: floor(progress / 4) == strength level
+	physiqueMuscleProgress = "$0x98a91935" // body value: 4 * strength + weight (Save Garage levels.py)
+	physiqueMuscleMeter    = "$0x9e5680ec" // sessions toward next strength level
+
+	physiqueWeightLevel  = "$0x1f03ac22"
+	physiqueWeightPoints = "$0x08afad69"
 
 	physiqueCardioLevel  = "$0x381bd0ae"
 	physiqueCardioPoints = "$0xbbacaf36"
+	physiqueCardioMeter  = "$0x62d12a89" // sessions toward next cardio level
 
 	physiqueFocusLevel  = "$0xd3de8c6b"
 	physiqueFocusPoints = "$0x168792d9"
+
+	// Save Garage v1.54.0 (levels.py THE LOOK): PlayerCharacter (0x22a87829) attribute slots
+	// that the game derives from the body value (must stay synced with strength/weight).
+	playerAttrSlotMuscle = 29
+	playerAttrSlotWeight = 14
 
 	LuciaMaxStrength = 4
 	JasonMaxStrength = 3 // HARD CAP: stored 4 breaks Jason's gym progression on PS5
 	MaxCardioLevel   = 3
 	MaxFocusLevel    = 3
+	MaxWeightLevel   = 3
+)
+
+var (
+	muscleLookTable = map[string][]int{
+		"lucia": {40, 60, 80, 90, 100},
+		"jason": {40, 60, 80, 100},
+	}
+	weightLookTable = []int{40, 60, 80, 100}
 )
 
 // CharacterLevelsEdit specifies optional experimental strength/cardio/focus edits.
@@ -176,10 +196,12 @@ func applyCharacterLevelsMap(raw []byte, want map[string]map[string]int, extraNo
 	curPhys := physBytes
 	physChanged := false
 	var actions []string
+	bodyLookUpdates := make(map[string][2]int) // who -> {strength, weight} for 0x22a87829 slots 29 & 14
 
 	recordKey := map[string]string{"lucia": physiqueLuciaKey, "jason": physiqueJasonKey}
 	statOwner := map[string]string{"lucia": "charlucia", "jason": "charjason"}
 	charLabel := map[string]string{"lucia": "Lucia", "jason": "Jason"}
+	meterKey := map[string]string{"muscle": physiqueMuscleMeter, "cardio": physiqueCardioMeter}
 
 	for _, who := range []string{"lucia", "jason"} {
 		attrMap, ok := want[who]
@@ -226,6 +248,14 @@ func applyCharacterLevelsMap(raw []byte, want map[string]map[string]int, extraNo
 						return nil, nil, fmt.Errorf("reset %s %s points: %w", charLabel[who], a.label, err)
 					}
 				}
+				if mk, hasMK := meterKey[a.name]; hasMK {
+					if mv, okM := asInt64(rec[mk]); okM && mv != 0 {
+						mp := jsav.ExpandBlockPath(physEnt, curPhys, fmt.Sprintf("%s.%s.%s", physiqueWrapKey, recKey, mk))
+						if nxt, _, _, mErr := jsav.EditJSONPath(curPhys, mp, "0", false); mErr == nil {
+							curPhys = nxt
+						}
+					}
+				}
 			}
 
 			movedProg := false
@@ -234,20 +264,53 @@ func applyCharacterLevelsMap(raw []byte, want map[string]map[string]int, extraNo
 				if !okPr {
 					return nil, nil, fmt.Errorf("%s strength progress $0x98a91935 missing (levels_layout)", charLabel[who])
 				}
-				// Python floor division // 4 (handles negative safely)
-				qLvl := curProg / 4
-				if curProg < 0 && curProg%4 != 0 {
-					qLvl--
+				// Determine target weight level: 0 at top strength (Save Garage TOP OF THE SCALE),
+				// else preserve current valid weight level (0..3) when weight fields exist.
+				weightVal := 0
+				curWeightLvl, hasWeightLvl := asInt64(rec[physiqueWeightLevel])
+				curWeightPts, hasWeightPts := asInt64(rec[physiqueWeightPoints])
+				if hasWeightLvl {
+					if target < charMaxLevel(who, "muscle") {
+						if curWeightLvl >= 0 && curWeightLvl <= MaxWeightLevel {
+							weightVal = int(curWeightLvl)
+						}
+					}
+					if curWeightLvl != int64(weightVal) {
+						wp := jsav.ExpandBlockPath(physEnt, curPhys, fmt.Sprintf("%s.%s.%s", physiqueWrapKey, recKey, physiqueWeightLevel))
+						if nxt, _, _, wErr := jsav.EditJSONPath(curPhys, wp, strconv.Itoa(weightVal), false); wErr == nil {
+							curPhys = nxt
+							physChanged = true
+						}
+					}
+					if hasWeightPts && curWeightPts != 0 {
+						wpp := jsav.ExpandBlockPath(physEnt, curPhys, fmt.Sprintf("%s.%s.%s", physiqueWrapKey, recKey, physiqueWeightPoints))
+						if nxt, _, _, wErr := jsav.EditJSONPath(curPhys, wpp, "0", false); wErr == nil {
+							curPhys = nxt
+							physChanged = true
+						}
+					}
+					st.setInt("currentlevel", "weight", owner, int64(weightVal))
+					if ups, okU := st.getInt("numlevelups", "weight", owner); okU {
+						if downs, okD := st.getInt("numleveldowns", "weight", owner); okD && ups-downs != int64(weightVal) {
+							if ups-downs < int64(weightVal) {
+								st.setInt("numlevelups", "weight", owner, int64(weightVal)+downs)
+							} else {
+								st.setInt("numleveldowns", "weight", owner, ups-int64(weightVal))
+							}
+						}
+					}
 				}
-				if qLvl != int64(target) {
+				wantProg := int64(4*target + weightVal)
+				if curProg != wantProg {
 					prPath := jsav.ExpandBlockPath(physEnt, curPhys, fmt.Sprintf("%s.%s.%s", physiqueWrapKey, recKey, physiqueMuscleProgress))
-					curPhys, _, _, err = jsav.EditJSONPath(curPhys, prPath, strconv.Itoa(4*target), false)
+					curPhys, _, _, err = jsav.EditJSONPath(curPhys, prPath, strconv.FormatInt(wantProg, 10), false)
 					if err != nil {
 						return nil, nil, fmt.Errorf("edit %s strength progress: %w", charLabel[who], err)
 					}
 					physChanged = true
 					movedProg = true
 				}
+				bodyLookUpdates[who] = [2]int{target, weightVal}
 			}
 
 			st.setInt("currentlevel", a.name, owner, int64(target))
@@ -255,7 +318,11 @@ func applyCharacterLevelsMap(raw []byte, want map[string]map[string]int, extraNo
 				ups, okU := st.getInt("numlevelups", a.name, owner)
 				downs, okD := st.getInt("numleveldowns", a.name, owner)
 				if okU && okD && ups-downs != int64(target) {
-					st.setInt("numlevelups", a.name, owner, int64(target)+downs)
+					if ups-downs < int64(target) {
+						st.setInt("numlevelups", a.name, owner, int64(target)+downs)
+					} else {
+						st.setInt("numleveldowns", a.name, owner, ups-int64(target))
+					}
 				}
 			}
 
@@ -269,13 +336,28 @@ func applyCharacterLevelsMap(raw []byte, want map[string]map[string]int, extraNo
 		}
 	}
 
+	// Sync PlayerCharacter (0x22a87829) muscle (slot 29) and BodyWeight (slot 14) look slots
+	// so the visual physique stays in step with ScriptCharacterPhysique (Save Garage v1.54.0).
+	var playerBlkOut []byte
+	playerChanged := false
+	if len(bodyLookUpdates) > 0 {
+		if nb, changed, lookActs := syncPlayerBodyLooks(c, bodyLookUpdates); changed {
+			playerBlkOut = nb
+			playerChanged = true
+			actions = append(actions, lookActs...)
+		}
+	}
+
 	actions = append(actions, extraNotes...)
-	if !physChanged && st.changed == 0 {
+	if !physChanged && st.changed == 0 && !playerChanged {
 		return raw, actions, nil
 	}
 	repl := make(map[uint32][]byte)
 	if physChanged {
 		repl[BlockCharPhysique] = curPhys
+	}
+	if playerChanged {
+		repl[BlockPlayer] = playerBlkOut
 	}
 	if stBlk, changed, err := st.writeBlock(c); err != nil {
 		return nil, nil, err
@@ -287,6 +369,100 @@ func applyCharacterLevelsMap(raw []byte, want map[string]map[string]int, extraNo
 		return nil, nil, err
 	}
 	return rebuilt, actions, nil
+}
+
+// syncPlayerBodyLooks updates PlayerCharacter (0x22a87829) attribute slots 29 (SLOT_MUSCLE) and
+// 14 (SLOT_WEIGHT / BodyWeight) to match the character's strength and weight levels (Save Garage v1.54.0).
+// Gracefully skips if block 0x22a87829 or the expected 37-element attribute array is absent.
+func syncPlayerBodyLooks(c *jsav.Container, updates map[string][2]int) ([]byte, bool, []string) {
+	blkBytes, ok := c.BlockBytes(BlockPlayer)
+	if !ok {
+		return nil, false, nil
+	}
+	pBody, okDec, err := c.DecodeBlock(BlockPlayer)
+	if err != nil || !okDec || pBody == nil {
+		return nil, false, nil
+	}
+	attrSets, okS := pBody["$0xdad204f6"].([]any)
+	if !okS {
+		return nil, false, nil
+	}
+	ent, err := c.ResolveBlock(fmt.Sprintf("0x%08x", BlockPlayer))
+	if err != nil {
+		return nil, false, nil
+	}
+	luHash, jaHash := joaat.Hash("lucia"), joaat.Hash("jason")
+	charLabel := map[string]string{"lucia": "Lucia", "jason": "Jason"}
+	cur := blkBytes
+	changed := false
+	var acts []string
+
+	for idx, rawSet := range attrSets {
+		sm, okM := rawSet.(map[string]any)
+		if !okM {
+			continue
+		}
+		h, okH := parseTypedHash(sm["$0xacec22be"])
+		if !okH {
+			continue
+		}
+		var who string
+		switch h {
+		case luHash:
+			who = "lucia"
+		case jaHash:
+			who = "jason"
+		default:
+			continue
+		}
+		pair, wantIt := updates[who]
+		if !wantIt {
+			continue
+		}
+		strLvl, wLvl := pair[0], pair[1]
+		mTab := muscleLookTable[who]
+		if strLvl < 0 || strLvl >= len(mTab) || wLvl < 0 || wLvl >= len(weightLookTable) {
+			continue
+		}
+		attrsNode := sm["$0x749dbb9e"]
+		vals := extractInt64Data(attrsNode)
+		if len(vals) <= playerAttrSlotMuscle {
+			continue
+		}
+		wantMuscle := int64(mTab[strLvl])
+		wantWeight := int64(weightLookTable[wLvl])
+		dirty := make(map[int]string)
+		if vals[playerAttrSlotMuscle] != wantMuscle {
+			dirty[playerAttrSlotMuscle] = strconv.FormatInt(wantMuscle, 10)
+		}
+		if vals[playerAttrSlotWeight] != wantWeight {
+			dirty[playerAttrSlotWeight] = strconv.FormatInt(wantWeight, 10)
+		}
+		if len(dirty) == 0 {
+			continue
+		}
+		rel := fmt.Sprintf("$0xdad204f6.%d.$0x749dbb9e", idx)
+		if _, isMap := attrsNode.(map[string]any); isMap {
+			rel += ".$data"
+		}
+		ap := jsav.ExpandBlockPath(ent, cur, rel)
+		origArr, gErr := jsav.GetJSONPath(cur, ap)
+		if gErr != nil {
+			continue
+		}
+		spliced, sErr := spliceJSONArrayTokens(origArr, dirty)
+		if sErr != nil {
+			continue
+		}
+		nxt, _, _, eErr := jsav.EditJSONPath(cur, ap, spliced, false)
+		if eErr != nil {
+			continue
+		}
+		cur = nxt
+		changed = true
+		acts = append(acts, fmt.Sprintf("%s body look synced in 0x22a87829 (slot 29 muscle=%d, slot 14 weight=%d)", charLabel[who], wantMuscle, wantWeight))
+	}
+	return cur, changed, acts
 }
 
 // CheckJasonStrength inspects whether Jason's stored strength exceeds 3 in either

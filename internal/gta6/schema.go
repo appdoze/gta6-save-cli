@@ -126,7 +126,7 @@ var KnownAmmoCaps = map[uint32]int64{
 	joaat.Hash("ammo_thrown_bomb"):            5,
 	joaat.Hash("ammo_molotov"):                5,
 	joaat.Hash("ammo_thrown_flashbang"):       5,
-	joaat.Hash("ammo_launched_rpg"):           4,
+	joaat.Hash("ammo_launched_rpg"):           5,
 	joaat.Hash("ammo_launched_homing"):        5,
 	joaat.Hash("ammo_special_flare"):          6,
 	joaat.Hash("ammo_launched_spear"):         10,
