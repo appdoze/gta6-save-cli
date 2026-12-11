@@ -151,11 +151,11 @@ func TestCatalogSyncRemovedSource(t *testing.T) {
 	}
 }
 
-// TestG22_VersionAndHelpUpToDate verifies Bug G22 and v1.9.1 flags.
+// TestG22_VersionAndHelpUpToDate verifies Bug G22 and v2.0.0 flags.
 func TestG22_VersionAndHelpUpToDate(t *testing.T) {
 	code, out, errStr := runCLI("--version")
-	if code != 0 || !strings.Contains(out, "1.9.1") {
-		t.Fatalf("G22 regression: expected version 1.9.1, got code=%d out=%q err=%q", code, out, errStr)
+	if code != 0 || !strings.Contains(out, "2.0.0") {
+		t.Fatalf("G22 regression: expected version 2.0.0, got code=%d out=%q err=%q", code, out, errStr)
 	}
 	code, help, errStr := runCLI("--help")
 	if code != 0 {
@@ -166,8 +166,10 @@ func TestG22_VersionAndHelpUpToDate(t *testing.T) {
 		"--criminal-profile", "--lucia-profile", "--jason-profile",
 		"--special-meter", "--skills", "--strength", "--cardio", "--focus", "--levels-max",
 		"--allow-before-ending", "--reset-vest", "--strip-outfit-hiders", "--unlock-state15",
+		"--list-outfits", "--add-outfit", "--clear-outfit",
+		"--list-standout-weapons", "--add-standout-weapon", "--list-teleports",
 		"--make-spendable", "--unlock-tracker-removal", "--strip-trackers",
-		"--add-big", "--list-stolen", "--keep-stolen", "--police", "--police-marking",
+		"--add-big", "--list-stolen", "--keep-stolen", "--police", "--police-marking", "--list-police", "--fix-standout-serials",
 		"--upgrade-idx", "--upgrades", "--list-properties", "--list-plate-designs", "--plate-design", "--give-property",
 		"--real-stunts", "--real-robberies", "--real-races", "--real-races-full", "--real-collectibles", "--real-drones", "--real-hoops", "--real-all",
 		"--real-extras", "--unlock-activities", "--complete-discovery", "--house-repairs",

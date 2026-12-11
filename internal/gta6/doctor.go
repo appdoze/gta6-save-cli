@@ -209,6 +209,18 @@ func RunDoctorParsed(c *jsav.Container) DoctorReport {
 		})
 	}
 
+	// Check garage vehicles for standout V_PRESET == V_SERIAL collisions or duplicate serials (PS5-tested Dec 9)
+	if inv, okInv, _ := c.DecodeBlock(BlockInventory); okInv && inv != nil {
+		if cols := CheckStandoutSerials(inv); len(cols) > 0 {
+			rep.Issues = append(rep.Issues, DoctorIssue{
+				ID:         "vehicle_preset_serial_collision",
+				Severity:   "warning",
+				Message:    fmt.Sprintf("%d garage vehicle(s) have V_SERIAL colliding with V_PRESET or another vehicle (first: #%d %s, %s); run `doctor --repair standout-serials`", len(cols), cols[0].VehIndex, vehicleDisplayName(cols[0].Model), cols[0].Reason),
+				Repairable: "standout-serials",
+			})
+		}
+	}
+
 	return rep
 }
 
@@ -220,6 +232,7 @@ var validRepairNames = map[string]bool{
 	"health":              true,
 	"money-caps":          true,
 	"jason-strength":      true,
+	"standout-serials":    true,
 	"make-spendable":      true,
 	"remove-aircraft":     true,
 	"clear-cheat-flag":    true,
@@ -239,13 +252,13 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 				continue
 			}
 			if !validRepairNames[t] {
-				return nil, nil, fmt.Errorf("unknown repair %q (valid: uids, parents, dupes, health, money-caps, jason-strength, make-spendable, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all)", t)
+				return nil, nil, fmt.Errorf("unknown repair %q (valid: uids, parents, dupes, health, money-caps, jason-strength, standout-serials, make-spendable, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all)", t)
 			}
 			want[t] = true
 		}
 	}
 	if len(want) == 0 {
-		return nil, nil, fmt.Errorf("no repair specified (valid: uids, parents, dupes, health, money-caps, jason-strength, make-spendable, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all)")
+		return nil, nil, fmt.Errorf("no repair specified (valid: uids, parents, dupes, health, money-caps, jason-strength, standout-serials, make-spendable, remove-aircraft, clear-cheat-flag, strip-trackers, strip-outfit-hiders, unlock-state15, reset-vest, all)")
 	}
 	if want["all"] {
 		want["dupes"] = true
@@ -254,6 +267,7 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 		want["health"] = true
 		want["money-caps"] = true
 		want["jason-strength"] = true
+		want["standout-serials"] = true
 	}
 
 	cur := raw
@@ -435,6 +449,16 @@ func Repair(raw []byte, repairs []string) ([]byte, []string, error) {
 	// 1d. U7: Repair Jason strength > 3 (PS5 gym lock bug) back to consistent level 3 / progress 12
 	if want["jason-strength"] {
 		next, acts, err := RepairJasonStrength(cur)
+		if err != nil {
+			return nil, nil, err
+		}
+		cur = next
+		actions = append(actions, acts...)
+	}
+
+	// 1e. Standout vehicle serial collision fix (PS5-tested Dec 9: V_SERIAL == V_PRESET or duplicate serial)
+	if want["standout-serials"] {
+		next, acts, err := RepairStandoutSerials(cur)
 		if err != nil {
 			return nil, nil, err
 		}

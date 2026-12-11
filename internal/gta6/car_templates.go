@@ -332,8 +332,58 @@ func LookupNormalSpecPoliceBuild(query, marking string) (StockVehicleInput, bool
 			PS5Sure:   true,
 		}, true, nil
 	default:
+		// Search all 40 Save Garage v1.57.0 normal-spec police & emergency variants (garagepolicevariants.py)
+		rawQ := strings.ToLower(strings.TrimSpace(query))
+		var matches []PoliceVariantBuild
+		for _, pv := range allPoliceVariantBuilds {
+			if strings.ToLower(pv.Key) == rawQ ||
+				strings.ToLower(pv.Label) == rawQ ||
+				strings.ToLower(pv.ModelName) == ql ||
+				fmt.Sprintf("0x%08x", pv.ModelHash) == rawQ ||
+				fmt.Sprintf("0x%08x", pv.PresetHash) == rawQ {
+				matches = append(matches, pv)
+			}
+		}
+		if len(matches) == 0 {
+			for _, pv := range allPoliceVariantBuilds {
+				if strings.Contains(strings.ToLower(pv.Label), rawQ) || (ql != "" && strings.Contains(strings.ToLower(pv.Label), ql)) {
+					matches = append(matches, pv)
+				}
+			}
+		}
+		if len(matches) == 1 {
+			pv := matches[0]
+			parts := append([]uint32(nil), pv.Parts...)
+			return StockVehicleInput{
+				ModelHash: pv.ModelHash,
+				ItemHash:  pv.ItemHash,
+				Name:      fmt.Sprintf("%s (Normal-Spec %s Look)", pv.Label, pv.Kind),
+				SpecHash:  pv.SpecHash,
+				Parts:     parts,
+				Plate:     "VCP  911",
+				PS5Sure:   pv.PS5Tested && !pv.Experimental,
+			}, true, nil
+		}
+		if len(matches) > 1 {
+			names := make([]string, 0, 5)
+			for i, m := range matches {
+				if i >= 5 {
+					names = append(names, fmt.Sprintf("... (%d total)", len(matches)))
+					break
+				}
+				names = append(names, fmt.Sprintf("%s (key %s)", m.Label, m.Key))
+			}
+			return StockVehicleInput{}, true, fmt.Errorf("ambiguous police variant %q matched %d builds: %s (run `garage --list-police`)", query, len(matches), strings.Join(names, ", "))
+		}
 		return StockVehicleInput{}, false, nil
 	}
+}
+
+// ListPoliceVariants returns all 40 Save Garage v1.57.0 normal-spec police & emergency builds.
+func ListPoliceVariants() []PoliceVariantBuild {
+	out := make([]PoliceVariantBuild, len(allPoliceVariantBuilds))
+	copy(out, allPoliceVariantBuilds)
+	return out
 }
 
 // finalizeRawTemplateBlob prepares a real game-written template record for insertion into 0x7e56d644:

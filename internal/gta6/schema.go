@@ -68,9 +68,22 @@ const (
 	MaxSafeHealth     float64 = 250.0
 	MaxGaragePhone    int     = 40
 	KnownFogTotal     int     = 889
-	GarageVehBitSet   int64   = 32  // 0x20: game-authentic garage VehicleBitSets (Save Garage engine/garage.py:287,323)
-	MaxSafeBankStacks int     = 100 // Save Garage engine/money.py:95 (STACK_CAP; >100 extra stacks can freeze purchases, issue #21)
+	GarageVehBitSet   int64   = 32   // 0x20: game-authentic garage VehicleBitSets (Save Garage engine/garage.py:287,323)
+	MaxSafeBankStacks int     = 100  // Save Garage engine/money.py:95 (STACK_CAP; >100 extra stacks can freeze purchases, issue #21)
+	ItemMaxSeen       int     = 5492 // Save Garage v1.56.0 engine/money.py:120 (ITEM_SEEN: fresh retail saves observed up to 5,492 items)
+	ItemHeadroom      int     = 300  // Save Garage v1.56.0 engine/money.py:122 (ITEM_HEADROOM above ItemMaxSeen)
 )
+
+// ItemCapFor returns the safe Items array budget for an inventory currently holding current entries
+// (Save Garage v1.56.0 engine/money.py:126 item_cap: max(5492 + 300, current), never refusing a
+// retail save for items it already holds).
+func ItemCapFor(current int) int {
+	capN := ItemMaxSeen + ItemHeadroom
+	if current > capN {
+		return current
+	}
+	return capN
+}
 
 // CheckingBoxSpec defines one BuckMe checking money box in game fill order
 // (Save Garage engine/money.py:76-79: STANDARD 15k + SILVER 85k + GOLD 400k + BLACK 1.5M = $2,000,000).

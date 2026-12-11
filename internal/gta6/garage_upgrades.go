@@ -147,8 +147,9 @@ func appendInv0MainRows(ent jsav.BlockEntry, blkBytes []byte, inv0 map[string]an
 	}
 
 	items := append([]int64(nil), extractInt64Data(inv0["$0xabb1e011"])...)
-	if len(items)+len(rows) > 5328 {
-		return nil, fmt.Errorf("inventory item budget exceeded (%d + %d > 5328)", len(items), len(rows))
+	// Save Garage v1.56.0 (money.py item_cap): never refuse a retail save for items it already has (observed up to 5,492).
+	if capN := ItemCapFor(len(items)); len(items)+len(rows) > capN {
+		return nil, fmt.Errorf("inventory item budget exceeded (%d + %d > %d)", len(items), len(rows), capN)
 	}
 
 	guids := append([]int64(nil), extractInt64Data(mainSub["$0xb4bfeab1"])...)

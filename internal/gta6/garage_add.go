@@ -611,11 +611,24 @@ func ImportVehicleDonor(raw []byte, donor *VehicleDonor, allowAircraft bool) ([]
 			overrides[k] = i
 		}
 	}
+	// Mint a fresh unique serial ($0x851442d9) that never collides with existing cars or V_PRESET ($0xcba9e511).
+	usedSerials := make(map[uint32]bool, len(models)+1)
+	for _, s := range extractUint32Data(vsub["$0x851442d9"]) {
+		usedSerials[s] = true
+	}
+	if pVal, hasP := overrides["$0xcba9e511"]; hasP && pVal != 0 {
+		usedSerials[uint32(pVal)] = true
+	}
+	freshSerial := uint32(0x62000001)
+	for usedSerials[freshSerial] {
+		freshSerial++
+	}
 	overrides["$0xb4bfeab1"] = newUID
 	overrides["$0xc5730137"] = parentIdx
 	overrides["$0xbe8e255c"] = int64(modelH)
 	overrides["$0x12ae4287"] = int64(slotHash)
 	overrides["$0xc63eb2eb"] = int64(int32(slotHash))
+	overrides["$0x851442d9"] = int64(int32(freshSerial))
 	if propHash != 0 {
 		overrides["$0xb4ca9f4d"] = int64(int32(propHash))
 	}

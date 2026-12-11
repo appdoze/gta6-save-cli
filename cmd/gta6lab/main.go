@@ -23,7 +23,7 @@ import (
 	"gta6-save-cli/internal/jsav"
 )
 
-const version = "1.9.1"
+const version = "2.0.0"
 
 func usage(w io.Writer) {
 	fmt.Fprintf(w, `gta6lab v%s — Zero-dependency GTA VI CLI Save Editor (PS5 / Xbox / Victory / Whiplash JSAV & ASAV)
@@ -38,7 +38,7 @@ Safety defaults:
 Commands:
   Phase 1 — Diagnostics, Doctor, Semantic Diff, Hash Lookup & Undo:
     gta6lab inspect     --file <save|zip> [--zip-entry <entry>] [--full]
-    gta6lab doctor      --file <save|zip> [--zip-entry <entry>] [--repair uids|parents|dupes|health|money-caps|jason-strength|make-spendable|remove-aircraft|clear-cheat-flag|strip-trackers|strip-outfit-hiders|unlock-state15|reset-vest|all] [--apply]
+    gta6lab doctor      --file <save|zip> [--zip-entry <entry>] [--repair uids|parents|dupes|health|money-caps|jason-strength|standout-serials|make-spendable|remove-aircraft|clear-cheat-flag|strip-trackers|strip-outfit-hiders|unlock-state15|reset-vest|all] [--apply]
     gta6lab diff        --a <save1> [--a-zip-entry <e>] --b <save2> [--b-zip-entry <e>]
     gta6lab hash        [--joaat <name>] [--hash <0x...>] [--find <text>] [--db <hashes.tsv>] [--max 50]
     gta6lab blocks      --file <save|zip> [--zip-entry <entry>] [--find <hash-or-text>]
@@ -49,15 +49,15 @@ Commands:
   Phase 2 — Core Safe Editors (Money, Player, World, Cheats):
     gta6lab money       --file <save|zip> [--zip-entry <entry>] [--lucia-cash 20k] [--jason-cash 20k] [--bank 1.5m] [--savings "$2,000,000"] [--house-stash 20k] [--rainy-day 1m] [--clear-cheat-flag] [--make-spendable] [--max] [--force-frozen] [--apply]
     gta6lab player      --file <save|zip> [--zip-entry <entry>] [--active lucia|jason] [--health N] [--max-health N] [--armour N] [--relationship N] [--rel-level 0..4] [--rel-locked true|false] [--criminal-profile F] [--lucia-profile F] [--jason-profile F] [--special-meter 1..100] [--skills 1..99] [--strength 0..4] [--cardio 0..3] [--focus 0..3] [--levels-char both|lucia|jason] [--levels-max] [--unlock-phone-apps] [--apply]
-    gta6lab world       --file <save|zip> [--zip-entry <entry>] [--time HH:MM:SS] [--date YYYY-MM-DD] [--teleport x,y,z|place] [--reveal-map [--leave-region <name|auto> (experimental)]] [--fog-from <donor>] [--apply]
+    gta6lab world       --file <save|zip> [--zip-entry <entry>] [--list-teleports] [--time HH:MM:SS] [--date YYYY-MM-DD] [--teleport x,y,z|spot-id|place] [--reveal-map [--leave-region <name|auto> (experimental)]] [--fog-from <donor>] [--apply]
     gta6lab cheats      --file <save|zip> [--zip-entry <entry>] [--set cheats|achievements|all|0x...] [--allow-before-ending] [--apply]
 
   Phase 3 — Armory, Consumables, Tools & Wardrobe:
-    gta6lab armory      --file <save|zip> [--zip-entry <entry>] [--safe-ammo | --ammo-cap N] [--allow-overcap] [--max-consumables] [--grant-tools] [--apply]
-    gta6lab wardrobe    --file <save|zip> [--zip-entry <entry>] [--reset-vest] [--strip-outfit-hiders] [--unlock-state15] [--apply]
+    gta6lab armory      --file <save|zip> [--zip-entry <entry>] [--list-standout-weapons] [--add-standout-weapon <name|hex|all> (experimental)] [--safe-ammo | --ammo-cap N] [--allow-overcap] [--max-consumables] [--grant-tools] [--apply]
+    gta6lab wardrobe    --file <save|zip> [--zip-entry <entry>] [--list-outfits [--outfit-char lucia|jason]] [--add-outfit <id|name> [--outfit-char lucia|jason]] [--clear-outfit <0xslot> --outfit-char lucia|jason] [--reset-vest] [--strip-outfit-hiders] [--unlock-state15] [--apply]
 
   Phase 4 — Garage, Properties, Vehicles & Donor Transplant:
-    gta6lab garage      --file <save|zip> [--zip-entry <entry>] [--list | --list-properties | --list-plate-designs | --give-property <name|hash|all-garages> [--allow-experimental] | --upgrade-idx <N|all> [--upgrades turbo,transmission,nitrous] | --list-stolen | --keep-stolen all|idx|0x...|name (experimental) | --untag all|idx|0x... (experimental) | --add-big rhino|brigade|marshall|all | --add-car <name|hash> [--police [--police-marking <dept>]] [--allow-aircraft] [--allow-experimental] | --import-car <car.json> | --set-plate-idx N [--plate "AAA  BBB"] [--plate-design <name|hex>] [--allow-experimental] | --remove N,M | --remove-aircraft | --unlock-tracker-removal | --strip-trackers (experimental) | --export-idx N --out car.json] [--apply]
+    gta6lab garage      --file <save|zip> [--zip-entry <entry>] [--list | --list-properties | --list-plate-designs | --list-police | --fix-standout-serials | --give-property <name|hash|all-garages> [--allow-experimental] | --upgrade-idx <N|all> [--upgrades turbo,transmission,nitrous] | --list-stolen | --keep-stolen all|idx|0x...|name (experimental) | --untag all|idx|0x... (experimental) | --add-big rhino|brigade|marshall|all | --add-car <name|hash> [--police [--police-marking <dept>]] [--allow-aircraft] [--allow-experimental] | --import-car <car.json> | --set-plate-idx N [--plate "AAA  BBB"] [--plate-design <name|hex>] [--allow-experimental] | --remove N,M | --remove-aircraft | --unlock-tracker-removal | --strip-trackers (experimental) | --export-idx N --out car.json] [--apply]
     gta6lab transplant  --from <donor> [--from-zip-entry <e>] --to <target> [--to-zip-entry <e>] --subsystems fog,challenges,tools,looks,clock,relationship [--apply]
 
   Phase 5 — Presets (100%% & Modded), Real 100%% Completion, Recipes & Layer-2 ASAV:
@@ -861,7 +861,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		ze := fs.String("zip-entry", "", "Optional ZIP entry")
 		timeStr := fs.String("time", "", "Set world clock HH:MM[:SS]")
 		dateStr := fs.String("date", "", "Set world date YYYY-MM-DD")
-		tp := fs.String("teleport", "", "[EXPERIMENTAL — failed PS5 test in Save Garage 1.49.0; moves active character only] Teleport to 'x,y,z', preset, or Leonida POI name")
+		listTP := fs.Bool("list-teleports", false, "List all 114 exact ground-level Save Garage v1.57.0 teleport spots (no --file needed)")
+		tp := fs.String("teleport", "", "[EXPERIMENTAL — moves active character only; street-level tested on PS5] Teleport to 'x,y,z', spot ID/name (114 exact ground spots), preset, or Leonida POI")
 		revealMap := fs.Bool("reveal-map", false, "Reveal all 889 Fog of War regions (52 named + 837 cells, built-in offline) & set Region visited (0x0f4a0603) stats")
 		leaveRegion := fs.String("leave-region", "", "[EXPERIMENTAL] With --reveal-map: leave 1 unvisited named region unrevealed/unvisited (e.g. 'auto' or 'Maroon Key') so you can trigger the map-explore trophy yourself")
 		fogFrom := fs.String("fog-from", "", "Optional donor save/ZIP whose Fog of War block will be copied")
@@ -869,6 +870,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
 		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
 			return code
+		}
+		if *listTP {
+			spots := gta6.ListTeleportSpots()
+			printJSON(stdout, map[string]any{"count": len(spots), "spots": spots})
+			return 0
 		}
 		if *file == "" {
 			fmt.Fprintln(stderr, "error: --file is required")
@@ -895,8 +901,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		tpVal := *tp
 		if tpVal != "" && !strings.Contains(tpVal, ",") {
-			if _, isPreset := gta6.TeleportPresets[strings.ToLower(strings.TrimSpace(tpVal))]; !isPreset {
-				// Look up any of the 2,825 Leonida POIs / named regions from the synced catalog!
+			tpLower := strings.ToLower(strings.TrimSpace(tpVal))
+			isBuiltinTP := false
+			if _, ok := gta6.TeleportPresets[tpLower]; ok {
+				isBuiltinTP = true
+			}
+			for _, sp := range gta6.ExactTeleportSpots {
+				if strings.ToLower(sp.ID) == tpLower || strings.ToLower(sp.Label) == tpLower || strings.Contains(strings.ToLower(sp.Area+" "+sp.Label), tpLower) {
+					isBuiltinTP = true
+					break
+				}
+			}
+			if !isBuiltinTP {
+				// Fallback: look up any Leonida POI from the synced catalog
 				if cat, err := catalog.Load(""); err == nil {
 					res := cat.Search("places", tpVal, 5)
 					for _, pl := range res.Places {
@@ -974,6 +991,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fs := flag.NewFlagSet("armory", flag.ContinueOnError)
 		file := fs.String("file", "", "Path to JSAV save or ZIP")
 		ze := fs.String("zip-entry", "", "Optional ZIP entry")
+		listStandout := fs.Bool("list-standout-weapons", false, "List all 66 Save Garage v1.57.0 standout/reward weapon kits (no --file needed)")
+		addStandout := fs.String("add-standout-weapon", "", "[EXPERIMENTAL] Add standout/reward weapon kit(s) under owned base guns (name, 0x hash, or 'all')")
 		ammoCap := fs.Int64("ammo-cap", 0, "Refill existing ammo rows up to min(cap, per-ammo PS5-safe cap)")
 		safeAmmo := fs.Bool("safe-ammo", false, "Refill every existing ammo row to its exact PS5-safe per-ammo cap")
 		allowOvercap := fs.Bool("allow-overcap", false, "Allow --ammo-cap above per-ammo PS5-safe caps (up to 999)")
@@ -982,6 +1001,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
 		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
 			return code
+		}
+		if *listStandout {
+			ws := gta6.ListStandoutWeapons()
+			printJSON(stdout, map[string]any{"count": len(ws), "standout_weapons": ws})
+			return 0
 		}
 		if *file == "" {
 			fmt.Fprintln(stderr, "error: --file is required")
@@ -1012,18 +1036,36 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 			actions = append(actions, cActs...)
 		}
+		if *addStandout != "" {
+			var swActs []string
+			next, swActs, err = gta6.AddStandoutWeapons(next, *addStandout)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			actions = append(actions, swActs...)
+		}
 		return finishMutation(t, raw, next, actions, *apply, stdout, stderr)
 
 	case "wardrobe":
 		fs := flag.NewFlagSet("wardrobe", flag.ContinueOnError)
 		file := fs.String("file", "", "Path to JSAV save or ZIP")
 		ze := fs.String("zip-entry", "", "Optional ZIP entry")
+		listOutfits := fs.Bool("list-outfits", false, "List all 37 PS5-tested saved outfits from Save Garage v1.57.0 (no --file needed)")
+		addOutfit := fs.String("add-outfit", "", "Add a PS5-tested saved outfit by ID or name into the first free listed slot (never slot 6 / 0xa1205245)")
+		clearOutfit := fs.String("clear-outfit", "", "Clear a saved-outfit slot hash (e.g. 0x563e915a or hidden slot 0xa1205245; requires --outfit-char)")
+		outfitChar := fs.String("outfit-char", "", "Character filter for --list-outfits / --add-outfit / --clear-outfit: lucia or jason")
 		resetVest := fs.Bool("reset-vest", false, "PS5 vest-color fix: remove permanent vest slots and zero ArmourParts so a new vest color can be bought")
 		stripHiders := fs.Bool("strip-outfit-hiders", false, "Remove known PS5 outfit-hiding garment hashes from saved outfits")
 		unlockState15 := fs.Bool("unlock-state15", false, "Raise owned garments/weapon variants at unlock state 0 up to state 15 so they show/equip on PS5")
 		apply := fs.Bool("apply", false, "Commit edits (default: dry-run)")
 		if code, done := parseFlags(fs, subArgs, stdout, stderr); done {
 			return code
+		}
+		if *listOutfits {
+			osList := gta6.ListPS5TestedOutfits(*outfitChar)
+			printJSON(stdout, map[string]any{"count": len(osList), "outfits": osList})
+			return 0
 		}
 		if *file == "" {
 			fmt.Fprintln(stderr, "error: --file is required")
@@ -1035,9 +1077,32 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "error:", err)
 			return 1
 		}
-		if *resetVest || *stripHiders || *unlockState15 {
+		if *resetVest || *stripHiders || *unlockState15 || *addOutfit != "" || *clearOutfit != "" {
 			cur := raw
 			var actions []string
+			if *clearOutfit != "" {
+				slotH, pErr := joaat.ParseHash(*clearOutfit)
+				if pErr != nil {
+					fmt.Fprintln(stderr, "error: invalid --clear-outfit slot hash:", pErr)
+					return 1
+				}
+				var acts []string
+				cur, acts, err = gta6.ClearSavedOutfit(cur, *outfitChar, slotH)
+				if err != nil {
+					fmt.Fprintln(stderr, "error:", err)
+					return 1
+				}
+				actions = append(actions, acts...)
+			}
+			if *addOutfit != "" {
+				var acts []string
+				cur, acts, err = gta6.AddSavedOutfit(cur, *addOutfit, *outfitChar)
+				if err != nil {
+					fmt.Fprintln(stderr, "error:", err)
+					return 1
+				}
+				actions = append(actions, acts...)
+			}
 			if *resetVest {
 				var acts []string
 				cur, acts, err = gta6.ResetBodyArmourVest(cur)
@@ -1082,6 +1147,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		list := fs.Bool("list", false, "List all garage vehicles with plates & risk flags")
 		listProps := fs.Bool("list-properties", false, "List all 39 known garages & properties with ownership status")
 		listPlateDesigns := fs.Bool("list-plate-designs", false, "List all 94 GTA VI license plate background designs (38 shop-sold + 56 specialty/states/military/service/dealer)")
+		listPolice := fs.Bool("list-police", false, "List all 40 Save Garage v1.57.0 normal-spec police & emergency vehicle looks (no --file needed)")
+		fixStandoutSerials := fs.Bool("fix-standout-serials", false, "Reassign fresh unique serials to garage vehicles whose V_SERIAL collides with V_PRESET or another vehicle (PS5-tested Dec 9)")
 		giveProp := fs.String("give-property", "", "Give garage(s)/property by name, 0x hash, or 'all-garages' (safehouses/story/impounds require --allow-experimental)")
 		upgradeIdx := fs.String("upgrade-idx", "", "Install PS5-tested performance upgrades on garage vehicle index(es) (e.g. '0', '0,2', or 'all')")
 		upgradesList := fs.String("upgrades", "turbo,transmission,nitrous", "Comma-separated upgrades for --upgrade-idx: turbo, transmission, nitrous (or all)")
@@ -1113,6 +1180,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 			printJSON(stdout, map[string]any{"count": len(designs), "designs": designs})
 			return 0
 		}
+		if *listPolice {
+			variants := gta6.ListPoliceVariants()
+			printJSON(stdout, map[string]any{"count": len(variants), "police_variants": variants})
+			return 0
+		}
 		if *file == "" {
 			fmt.Fprintln(stderr, "error: --file is required")
 			return 1
@@ -1122,6 +1194,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			fmt.Fprintln(stderr, "error:", err)
 			return 1
+		}
+		if *fixStandoutSerials {
+			next, acts, err := gta6.RepairStandoutSerials(raw)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 1
+			}
+			return finishMutation(t, raw, next, acts, *apply, stdout, stderr)
 		}
 		if *listProps {
 			props, err := gta6.ListProperties(raw)

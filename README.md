@@ -60,6 +60,7 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 .\bin\gta6lab.exe player --file .\SARC0000 --active jason --health 250 --armour 150 --relationship 100 --rel-locked false --lucia-profile 0.25 --jason-profile 0.25 --unlock-phone-apps --apply
 # [Experimental] Character stats: special meter (slot 24, 1..100), skills (7 real slots, 1..99 — slot 14 BodyWeight preserved), strength/cardio/focus (Jason strength hard-capped at stored 3; syncs 0x22a87829 muscle/weight look slots 29 & 14!):
 .\bin\gta6lab.exe player --file .\SARC0000 --special-meter 100 --skills 99 --levels-max --apply
+.\bin\gta6lab.exe world --file .\SARC0000 --list-teleports                          # All 114 exact ground-level Save Garage v1.57.0 spots (no --file needed)
 .\bin\gta6lab.exe world --file .\SARC0000 --time 18:30:00 --date 2026-12-02 --reveal-map --apply
 # Leave 1 unvisited named region unrevealed/unvisited for the map-explore trophy (built-in 889 regions + 52 Region visited stats):
 .\bin\gta6lab.exe world --file .\SARC0000 --reveal-map --leave-region auto --apply
@@ -68,8 +69,11 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 
 ### Phase 3 — Armory, Consumables, Tools & Wardrobe
 ```powershell
+.\bin\gta6lab.exe armory --list-standout-weapons                                   # All 66 standout/reward weapon kits (incl. Gil's Kalinga .50)
 .\bin\gta6lab.exe armory --file .\SARC0000 --safe-ammo --max-consumables --grant-tools --apply
-.\bin\gta6lab.exe wardrobe --file .\SARC0000
+.\bin\gta6lab.exe armory --file .\SARC0000 --add-standout-weapon all --apply       # [Experimental] Add eligible standout weapon kits under owned base guns
+.\bin\gta6lab.exe wardrobe --list-outfits                                          # All 37 PS5-tested saved outfits (29 Lucia, 8 Jason)
+.\bin\gta6lab.exe wardrobe --file .\SARC0000 --add-outfit "Dirt Bike" --apply      # Places in first free listed slot (never hidden slot 6 / 0xa1205245)
 .\bin\gta6lab.exe wardrobe --file .\SARC0000 --reset-vest --strip-outfit-hiders --unlock-state15 --apply
 ```
 
@@ -84,8 +88,10 @@ go build -o .\bin\gta6lab.exe .\cmd\gta6lab
 .\bin\gta6lab.exe garage --file .\SARC0000 --keep-stolen all --apply          # [Experimental] Neon Tide v0.6.14 Keep-it for stolen street cars
 .\bin\gta6lab.exe garage --file .\SARC0000 --untag all --allow-experimental --apply # [Experimental — not PS5-tested] Clear inferred red-tag bit 0x10 on editor-added parked cars (Save Garage 1.49.0)
 .\bin\gta6lab.exe garage --file .\SARC0000 --add-car "dominator7" --apply         # 105 offline Starocean101 real game car templates (+ automatic game-authentic 2/4/6/10-slot trunk row!)
+.\bin\gta6lab.exe garage --list-police                                             # All 40 normal-spec police & emergency looks (slicktops, unmarked, Valiant Tempesta, etc.)
 .\bin\gta6lab.exe garage --file .\SARC0000 --add-car "Police Tempesta" --apply    # PS5-tested normal-spec police look (fuels & tunes at mod shops!)
 .\bin\gta6lab.exe garage --file .\SARC0000 --add-car buffalo6 --police --police-marking "Leonida Highway Patrol" --apply
+.\bin\gta6lab.exe garage --file .\SARC0000 --fix-standout-serials --apply          # Fix V_SERIAL == V_PRESET or duplicate serial collisions (PS5-tested Dec 9)
 .\bin\gta6lab.exe garage --list-plate-designs                                     # All 94 GTA VI plate designs (38 shop-sold + 56 specialty/states/military/service/dealer)
 .\bin\gta6lab.exe garage --file .\SARC0000 --set-plate-idx 30 --plate "GTA  LAB" --apply  # Strips any fixed plate_text override word (923 words) so custom plates stick on PS5!
 .\bin\gta6lab.exe garage --file .\SARC0000 --set-plate-idx 30 --plate "GTA  LAB" --plate-design "Leonida Oranges" --apply

@@ -215,7 +215,7 @@ func EditWorld(raw []byte, req WorldEdit) ([]byte, []string, error) {
 			}
 		}
 
-		note := " [EXPERIMENTAL — failed PS5 test in Save Garage 1.49.0; moves active character only]"
+		note := " [EXPERIMENTAL — Save Garage 1.57.0 ground/save spot; moves active character only; street-level tested on PS5, elevated bridges untested]"
 		if syncedSpawn {
 			note = " (synced ActivePed + ScriptInitialSpawn)" + note
 		}
@@ -249,14 +249,63 @@ func EditWorld(raw []byte, req WorldEdit) ([]byte, []string, error) {
 	return rebuilt, actions, nil
 }
 
+// ListTeleportSpots returns all 114 exact game-written save & Robbery LocationRecords ground spots
+// from Save Garage v1.57.0 (engine/teleportdata.py).
+func ListTeleportSpots() []TeleportSpot {
+	out := make([]TeleportSpot, len(ExactTeleportSpots))
+	copy(out, ExactTeleportSpots)
+	return out
+}
+
+// legacyTeleportAlias maps the original 4 friendly names to exact game-written coordinates
+// (vice-beach from real PS5 save, ocean-drive / leonida-key / downtown to exact Save Garage 1.57.0 ground spots).
+var legacyTeleportAlias = map[string]string{
+	"ocean-drive": "s1756_-159",   // Vice City beachfront exact save spot
+	"leonida-key": "s-3173_-6659", // Leonida Keys exact save spot
+	"downtown":    "s-1365_373",   // Vice City exact save spot
+}
+
 func parseCoordsOrPreset(s string) ([3]float64, bool, error) {
 	key := strings.ToLower(strings.TrimSpace(s))
-	if preset, ok := TeleportPresets[key]; ok {
-		return preset, key != "vice-beach", nil
+	if mapped, ok := legacyTeleportAlias[key]; ok {
+		key = mapped
+	}
+	if key == "vice-beach" {
+		if preset, ok := TeleportPresets[key]; ok {
+			return preset, false, nil
+		}
+	}
+	// Exact ID match across all 114 Save Garage v1.57.0 spots
+	for _, sp := range ExactTeleportSpots {
+		if strings.ToLower(sp.ID) == key || strings.ToLower(sp.Label) == key {
+			return [3]float64{sp.X, sp.Y, sp.Z}, false, nil
+		}
+	}
+	// Unique substring match across spot label or area+label
+	var matches []TeleportSpot
+	for _, sp := range ExactTeleportSpots {
+		full := strings.ToLower(sp.Area + " " + sp.Label)
+		if strings.Contains(full, key) {
+			matches = append(matches, sp)
+		}
+	}
+	if len(matches) == 1 {
+		return [3]float64{matches[0].X, matches[0].Y, matches[0].Z}, false, nil
+	}
+	if len(matches) > 1 {
+		sample := make([]string, 0, 5)
+		for i, m := range matches {
+			if i >= 5 {
+				sample = append(sample, fmt.Sprintf("... (%d total)", len(matches)))
+				break
+			}
+			sample = append(sample, fmt.Sprintf("%s (%s — %s)", m.ID, m.Area, m.Label))
+		}
+		return [3]float64{}, false, fmt.Errorf("ambiguous teleport spot %q matched %d spots: %s (run `world --list-teleports`)", s, len(matches), strings.Join(sample, ", "))
 	}
 	parts := strings.Split(strings.TrimSpace(s), ",")
 	if len(parts) != 3 {
-		return [3]float64{}, false, fmt.Errorf("teleport must be 'x,y,z' or preset (vice-beach, ocean-drive, leonida-key, downtown); got %q", s)
+		return [3]float64{}, false, fmt.Errorf("teleport must be 'x,y,z', a preset (vice-beach, ocean-drive, leonida-key, downtown), or one of 114 exact spot IDs (run `world --list-teleports`); got %q", s)
 	}
 	var out [3]float64
 	for i := 0; i < 3; i++ {
